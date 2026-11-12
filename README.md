@@ -1,0 +1,253 @@
+# search-agent
+
+A research agent that can only cite what it actually read.
+
+A model searches GitHub issues, Stack Overflow, papers and the web, reads the
+sources, optionally clones and runs code in a sandbox, and submits an answer
+with evidence. The submission is accepted only when every evidence quote occurs
+verbatim in a source this run stored. A run that ends without an accepted
+submission raises an error; it never returns a guess.
+
+## Quick start
+
+```bash
+uv venv -p 3.12 .venv && uv pip install -e '.[dev]'
+export OPENAI_API_KEY=... OPENAI_BASE_URL=...      # any OpenAI-compatible endpoint
+
+# Answer a question from sources
+.venv/bin/search-agent run "How large is the SQLite WAL header? Cite sqlite.org." \
+    --out runs/wal --model gpt-5.4
+
+# Find a bug report, then check out and run the code (needs Docker)
+.venv/bin/search-agent run "Find a closed bug in pallets/click where an option is \
+    displayed wrongly. Check out the buggy commit and show the wrong behaviour." \
+    --out runs/click --model gpt-5.4 --sandbox
+
+# Re-check a finished run: file hashes and every quote
+.venv/bin/search-agent verify runs/click
+```
+
+`run` options:
+
+| Option | Default | Meaning |
+| --- | --- | --- |
+| `--out DIR` | required | run directory; a directory that holds a result is never overwritten |
+| `--model NAME` | `$SEARCH_AGENT_MODEL` | chat-completions model with tool calling |
+| `--answer-schema FILE` | a string | JSON Schema the answer must match |
+| `--block TEXT` | none | URL substring to exclude; repeatable |
+| `--max-searches N` | 10 | search budget |
+| `--max-reads N` | 15 | network read budget; re-reading a stored source is free |
+| `--sandbox` | off | give the model a Docker sandbox |
+| `--sandbox-image NAME` | `python:3.12-bookworm` | sandbox image |
+
+## How a run works
+
+The model never touches the network or the disk. It calls tools, and the host
+runs them:
+
+| Tool | What the host does | Citable |
+| --- | --- | --- |
+| `search(query, source)` | queries one source, returns titles, URLs, snippets | no |
+| `web_fetch(url, offset, find)` | reads the URL, stores the text, returns numbered lines | yes |
+| `bash(command)` | runs the command in the sandbox | no |
+| `read_file(path, offset, find)` | reads a workspace file, stores the text | yes |
+| `submit(answer, evidence)` | validates the answer and every evidence item | n/a |
+
+Three rules do the work:
+
+1. **Every source is stored before the model sees it**, once, under its
+   SHA-256. Reading a source returns a `source_id`.
+2. **Evidence is checked without a model.** Each item is
+   `{claim, source_id, quote}`. The `source_id` must come from this run, and
+   the quote (16 to 1,000 characters) must occur in the stored text. Whitespace
+   and Unicode forms are normalised; word order is not.
+3. **A rejected submission returns its errors**, and the model may read again
+   and resubmit until the turn limit.
+
+Searches, reads and commands have separate budgets, so that searching cannot
+use up the reads. Each tool result tells the model what is left.
+
+## Sources
+
+| `source` | Searched through | Read through |
+| --- | --- | --- |
+| `github_issues` | GitHub search API, GitHub query syntax | Issues API: the issue or pull request with its comments |
+| `stackoverflow` | Stack Exchange API | Stack Exchange API: the question with its ten top-voted answers |
+| `academic` | OpenAlex | the open-access URL when one exists |
+| `web` | `ddgs` scraper | HTTP GET, then `trafilatura` (HTML) or `pypdf` (PDF) |
+
+GitHub and Stack Overflow go through their APIs because the HTML pages load
+comments lazily or answer non-browser clients with HTTP 403. Both work without
+a key at low volume:
+
+| Variable | Without it | With it |
+| --- | --- | --- |
+| `GITHUB_TOKEN` | 10 searches/min, 60 reads/hour | 30 searches/min, 5,000 reads/hour |
+| `STACKEXCHANGE_KEY` | 300 requests/day | 10,000 requests/day |
+
+Only public `http(s)` hosts are fetched, and the check runs on every redirect.
+A response whose title or landing path is a proxy or bot-wall page (company
+proxy notification, Cloudflare challenge, "Access Denied") is refused and not
+stored. The signatures are `INTERCEPTION_TITLE` and `INTERCEPTION_PATH` in
+`sources.py`.
+
+## Sandbox
+
+With `--sandbox` the model gets `bash` and `read_file`. `bash` runs in one
+disposable Docker container per run, removed when the run ends. Only
+`<out>/workspace` is shared with the host, mounted at `/work`. The model can
+clone a repository, check out the commit an issue names, install, build, and
+run the code.
+
+Command output is shown to the model but is not evidence. A file becomes
+citable when the host reads it from the workspace. The source name says what
+the file is:
+
+| Source name | Meaning |
+| --- | --- |
+| `<origin>@<commit>:<path>` | a tracked, unmodified file of a git checkout |
+| `workspace:<path>` | any other file, including one the model wrote itself |
+
+Treat `workspace:` evidence as the model's notes. A model can redirect command
+output into a file and cite it; that proves the file exists, not that the
+output is what the command printed.
+
+Container limits: your user ID, all capabilities dropped, 4 GB of memory,
+2 CPUs, 300 s per command, 30 commands per run.
+
+## Output
+
+| File | Content |
+| --- | --- |
+| `result.json` | `task`, `answer`, `evidence`, `model`, `usage`; written only on success |
+| `sources/<sha256>.txt` | text of each stored source |
+| `sources/index.jsonl` | one line per source: `source_id`, `url`, `sha256`, `fetched_at` |
+| `transcript.json` | every model message and tool result; written even when the run fails |
+| `workspace/` | with a sandbox: everything the model downloaded or built |
+
+An evidence item in `result.json`:
+
+```json
+{
+  "claim": "The fix returns a generic metavar when show_choices is false.",
+  "quote": "if param.param_type_name == \"option\" and not param.show_choices:",
+  "source_id": "5f0c1d2e9a7b",
+  "url": "https://github.com/pallets/click.git@1a4d8c1bb1e8f8e214ede7223bd2c05dc2ce006a:src/click/types.py",
+  "sha256": "5f0c1d2e9a7b..."
+}
+```
+
+`verify` recomputes each source file's hash and repeats the quote check. It
+needs only the run directory.
+
+## Python API
+
+```python
+from pathlib import Path
+from search_agent import Sandbox, research, verify
+
+out = Path("runs/click")
+with Sandbox(out / "workspace") as sandbox:          # omit for a run without code
+    result = research(
+        "Find a closed bug in pallets/click ...",
+        out_dir=out,
+        model="gpt-5.4",
+        answer_schema={"type": "object", "required": ["issue_url", "buggy_commit"]},
+        blocked=["terminal-bench"],
+        max_searches=10,
+        max_reads=15,
+        max_commands=30,
+        sandbox=sandbox,
+    )
+assert verify(out) == []
+```
+
+`research` raises `ResearchError` when no submission is accepted and
+`FileExistsError` when `out_dir` already holds a result.
+
+## Use cases
+
+A use case is a task prompt plus an `answer_schema`. No code changes. Three
+that were run live during development:
+
+| Use case | Sources | Answer schema asks for |
+| --- | --- | --- |
+| Bug report to reproduction | `github_issues`, sandbox | issue URL, fix commit, buggy commit, changed file, environment, commands, what was observed |
+| Rule provenance | `web` | the rule, and the passage of the standard or official documentation that states it |
+| Task-family discovery | `web` | formats that have a public specification and an independent validator tool, with both passages |
+
+A seed for a later terminal task is the same mechanism. The answer is a domain
+and a problem description; the cited passages stay in `evidence`. The agent
+picks the source: GitHub issues and Stack Overflow for a bug, academic search
+for a method or measurement, the web for a standard. Pass the topic in the
+task text and the schema in `--answer-schema schemas/seed.json`. Do not ask
+the agent to write the instruction, the container, the tests, or a solution.
+
+## Extend
+
+| To add | Change |
+| --- | --- |
+| a search source | a branch in `search` and a name in `SEARCH_SOURCES` (`sources.py`) |
+| an API-backed reader | a URL pattern and a `_read_*` function, dispatched in `fetch_text` (`sources.py`) |
+| a proxy signature | `INTERCEPTION_TITLE` or `INTERCEPTION_PATH` (`sources.py`) |
+| a tool | its definition in `_tools` and a branch in `run_tool` (`agent.py`) |
+| your own search or reader, without editing the package | `research(search=..., fetch=...)` |
+
+`search` is `(query, source) -> [{title, url, snippet}]` and `fetch` is
+`(url, blocked) -> (final_url, text)`.
+
+## Known limits
+
+- **Only quotes are checked.** Whether a quote supports its claim, and whether
+  the answer fits the task, is not checked. In one live run the agent returned
+  a correctly quoted GitHub issue that was only loosely related to the question.
+- **Sandbox provenance is self-reported.** The origin URL and commit in a source
+  name come from git inside the container, which the model controls. The host
+  does not clone again to confirm them.
+- **The sandbox is not a network boundary.** It reaches any host the machine
+  can. `blocked` is applied to the command text only: it stops a plain
+  `git clone` of a blocked name and nothing more determined. The workspace has
+  no size limit.
+- **GitHub and Stack Overflow search match all words.** A sentence-like query
+  returns nothing. The tool description says so, and models still do it.
+- **The `web` source is a keyless scraper.** On the development host it returned
+  results for 25-75% of queries. Use a keyed search API for volume.
+- **Unreadable pages are refused**: pages that need JavaScript, a login or OCR.
+  Many paywalled papers fall here.
+- **Stack Exchange once returned questions without their text** for some
+  seconds. That is reported to the model as an error; the cause is unknown.
+- One run is sequential and holds its transcript in memory.
+
+## Relation to TerminalHorizon
+
+This package is modelled on the research agent of TerminalHorizon
+(arXiv 2610.13166) as reproduced in TaskForge. It shares no code with it.
+
+| TerminalHorizon | Here |
+| --- | --- |
+| research tools run by the host, outside the agent sandbox | the same, as chat-completions tool calls |
+| `DocumentCache` and host-issued citation IDs | `SourceStore`; `source_id` is the first 12 hex digits of the SHA-256 |
+| `evidence_validation`: normalised verbatim quote, 16 characters minimum | `check_evidence`, the same rule |
+| search gateway: several providers, a scraper pool, rate governor | one function per source, official APIs first |
+| company-proxy page detection | `reject_interception`, with the same signature plus common bot walls |
+| agent sandbox with proxied network | Docker container, direct network |
+
+Not carried over: the science policy and its model-based evidence review,
+line-range locations, host-measured artifacts, and the search gateway.
+
+## Development
+
+```bash
+.venv/bin/pytest -q && .venv/bin/ruff check .
+.venv/bin/pytest -q -m 'not docker'      # skip the two tests that start a container
+```
+
+Tests use a scripted model, a fake search and fetch, canned API replies and a
+fake sandbox. No test calls a model or the network.
+
+| File | Content |
+| --- | --- |
+| `src/search_agent/agent.py` | the loop, tool definitions, evidence check, `verify` |
+| `src/search_agent/sources.py` | search sources, readers, interception check, source store |
+| `src/search_agent/sandbox.py` | the Docker container |
+| `src/search_agent/__main__.py` | command line |

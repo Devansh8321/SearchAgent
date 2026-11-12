@@ -1,0 +1,60 @@
+"""Command line: `search-agent run "<task>" --out DIR --model M` and `search-agent verify DIR`."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+from contextlib import ExitStack
+from pathlib import Path
+
+from .agent import research, verify
+from .sandbox import DEFAULT_IMAGE, Sandbox
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(prog="search-agent")
+    commands = parser.add_subparsers(dest="command", required=True)
+    run = commands.add_parser("run", help="research one task")
+    run.add_argument("task")
+    run.add_argument("--out", type=Path, required=True)
+    run.add_argument("--model", default=os.environ.get("SEARCH_AGENT_MODEL"))
+    run.add_argument("--answer-schema", type=Path, help="JSON Schema file for the answer")
+    run.add_argument("--block", action="append", default=[], help="URL substring to exclude")
+    run.add_argument("--max-searches", type=int, default=10)
+    run.add_argument("--max-reads", type=int, default=15)
+    run.add_argument("--sandbox", action="store_true", help="give the model a Docker sandbox")
+    run.add_argument("--sandbox-image", default=DEFAULT_IMAGE)
+    check = commands.add_parser("verify", help="re-check a saved result against its sources")
+    check.add_argument("out", type=Path)
+    args = parser.parse_args()
+
+    if args.command == "verify":
+        errors = verify(args.out)
+        print("\n".join(errors) or "ok")
+        sys.exit(1 if errors else 0)
+    if not args.model:
+        parser.error("--model or SEARCH_AGENT_MODEL is required")
+    schema = json.loads(args.answer_schema.read_text()) if args.answer_schema else None
+    with ExitStack() as stack:
+        sandbox = (
+            stack.enter_context(Sandbox(args.out / "workspace", args.sandbox_image))
+            if args.sandbox
+            else None
+        )
+        result = research(
+            args.task,
+            out_dir=args.out,
+            model=args.model,
+            answer_schema=schema,
+            blocked=args.block,
+            max_searches=args.max_searches,
+            max_reads=args.max_reads,
+            sandbox=sandbox,
+        )
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

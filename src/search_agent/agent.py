@@ -1,0 +1,368 @@
+"""The research loop: a model searches and reads, then submits claims with verbatim quotes.
+
+A submission is accepted only when every quote occurs in a page this run stored.
+A run that ends without an accepted submission raises; it never returns a guess.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import shlex
+import unicodedata
+from collections.abc import Callable, Sequence
+from pathlib import Path
+from typing import Any
+
+import jsonschema
+
+from .sources import (
+    SEARCH_SOURCES,
+    SourceError,
+    SourceStore,
+    fetch_text,
+    is_blocked,
+    read_source,
+)
+from .sources import search as search_sources
+
+MODEL_TIMEOUT_SECONDS = 900
+PAGE_CHARS = 12_000
+MIN_QUOTE_CHARS = 16
+MAX_QUOTE_CHARS = 1_000
+
+SYSTEM = """You are a research agent. Answer the task from sources you read in this session.
+
+- Use search to find candidates and web_fetch to read them. For bugs, error messages and
+  workarounds search github_issues and stackoverflow first; for methods and measurements
+  search academic; use web for standards and official documentation.
+- Search snippets are leads, not evidence. Only text returned by web_fetch can be cited.
+  web_fetch reads a GitHub issue with its comments and a Stack Overflow question with its
+  answers.
+- Finish by calling submit. Every evidence item needs the source_id returned by web_fetch
+  and a quote copied verbatim from that source (at least 16 characters, one passage).
+- Do not state as fact anything your evidence does not support. If the sources do not
+  settle the question, say so in the answer and cite what you did find."""
+
+SANDBOX_SYSTEM = """
+- bash runs in a disposable Linux container with network access. Its directory /work is
+  kept for this run. Use it to clone a repository, check out the commit an issue names,
+  inspect, build or run the code, and reproduce a reported failure.
+- Command output is not evidence. To cite a file, open it with read_file (a path relative
+  to /work); that returns a source_id like web_fetch does."""
+MAX_FILE_BYTES = 2 * 1024**2
+# In a git checkout, name an unmodified file as <origin>@<commit>:<path in repository>.
+GIT_NAME = (
+    '{{ cd "$(dirname -- {p})" && f="$(basename -- {p})" && '
+    'name="$(git ls-files --full-name --error-unmatch -- "$f")" && '
+    'git diff --quiet HEAD -- "$f" && '
+    'printf "%s@%s:%s" "$(git config --get remote.origin.url)" "$(git rev-parse HEAD)" "$name"; }} '
+    "2>/dev/null"
+)
+GIT_NAMED = re.compile(r"\S+@[0-9a-f]{40}:\S.*")
+
+Search = Callable[[str, str], list[dict[str, str]]]
+Fetch = Callable[[str, Sequence[str]], tuple[str, str]]
+
+
+class ResearchError(RuntimeError):
+    """The run ended without an accepted submission."""
+
+
+def _tools(answer_schema: dict[str, Any], sandbox: bool) -> list[dict[str, Any]]:
+    def tool(
+        name: str, description: str, properties: dict[str, Any], required: list[str]
+    ) -> dict[str, Any]:
+        return {
+            "type": "function",
+            "function": {
+                "name": name,
+                "description": description,
+                "parameters": {"type": "object", "properties": properties, "required": required},
+            },
+        }
+
+    evidence = {
+        "type": "array",
+        "minItems": 1,
+        "items": {
+            "type": "object",
+            "properties": {
+                "claim": {"type": "string"},
+                "source_id": {"type": "string"},
+                "quote": {"type": "string"},
+            },
+            "required": ["claim", "source_id", "quote"],
+        },
+    }
+    sandbox_tools = [
+        tool(
+            "bash",
+            "Run one bash command in the sandbox, in /work. Returns exit_code and output.",
+            {"command": {"type": "string"}},
+            ["command"],
+        ),
+        tool(
+            "read_file",
+            "Open a text file under /work as numbered lines and store it as a citable source. "
+            "`offset` and `find` work as in web_fetch.",
+            {
+                "path": {"type": "string"},
+                "offset": {"type": "integer", "minimum": 1},
+                "find": {"type": "string"},
+            },
+            ["path"],
+        ),
+    ]
+    return [
+        *(sandbox_tools if sandbox else []),
+        tool(
+            "search",
+            "Search one source. Returns titles, URLs and snippets. github_issues and "
+            "stackoverflow match ALL words: use 2-4 distinctive keywords, not a sentence. "
+            "github_issues also takes qualifiers (repo:owner/name, is:issue, is:closed, "
+            "label:bug). academic searches papers; web is a general search engine.",
+            {
+                "query": {"type": "string"},
+                "source": {"type": "string", "enum": list(SEARCH_SOURCES)},
+            },
+            ["query", "source"],
+        ),
+        tool(
+            "web_fetch",
+            "Read a URL as numbered text lines. Returns source_id, and next_offset when more "
+            "text remains. `offset` continues from a line; `find` returns only the lines that "
+            "contain a phrase, with context. Re-reading a URL does not use the web budget.",
+            {
+                "url": {"type": "string"},
+                "offset": {"type": "integer", "minimum": 1},
+                "find": {"type": "string"},
+            },
+            ["url"],
+        ),
+        tool(
+            "submit",
+            "Submit the final answer with its evidence.",
+            {"answer": answer_schema, "evidence": evidence},
+            ["answer", "evidence"],
+        ),
+    ]
+
+
+def _normalize(text: str) -> str:
+    # PDF and HTML extraction rewrap sentences and keep ligatures; word order must still match.
+    return " ".join(unicodedata.normalize("NFKC", text).split())
+
+
+def check_evidence(
+    evidence: Any, records: dict[str, dict[str, str]], sources: Path
+) -> tuple[list[dict[str, str]], list[str]]:
+    """Bind each claim to a stored source. Returns (verified items, error messages)."""
+    if not isinstance(evidence, list) or not evidence:
+        return [], ["evidence must be a nonempty list"]
+    verified, errors = [], []
+    for index, item in enumerate(evidence):
+        where = f"evidence[{index}]"
+        if not isinstance(item, dict) or any(
+            not isinstance(item.get(key), str) or not item[key].strip()
+            for key in ("claim", "source_id", "quote")
+        ):
+            errors.append(f"{where} needs nonempty string fields claim, source_id, quote")
+            continue
+        record = records.get(item["source_id"])
+        if record is None:
+            errors.append(f"{where}.source_id was not returned by web_fetch in this run")
+            continue
+        quote = _normalize(item["quote"])
+        if not MIN_QUOTE_CHARS <= len(quote) <= MAX_QUOTE_CHARS:
+            errors.append(f"{where}.quote must be {MIN_QUOTE_CHARS}-{MAX_QUOTE_CHARS} characters")
+            continue
+        if quote not in _normalize(read_source(sources, record["sha256"])):
+            errors.append(
+                f"{where}.quote does not occur verbatim in the source; "
+                "re-read it and copy the exact passage"
+            )
+            continue
+        verified.append(
+            {
+                "claim": item["claim"],
+                "quote": item["quote"],
+                **{key: record[key] for key in ("source_id", "url", "sha256")},
+            }
+        )
+    return verified, errors
+
+
+def verify(out_dir: Path) -> list[str]:
+    """Re-check a saved result against its saved sources. Empty list means it holds."""
+    try:
+        result = json.loads((out_dir / "result.json").read_text())
+        records = {item["source_id"]: item for item in result["evidence"]}
+        return check_evidence(result["evidence"], records, out_dir / "sources")[1]
+    except (SourceError, OSError) as exc:
+        return [str(exc)]
+
+
+def research(
+    task: str,
+    *,
+    out_dir: Path,
+    model: str,
+    client: Any = None,
+    answer_schema: dict[str, Any] | None = None,
+    blocked: Sequence[str] = (),
+    max_searches: int = 10,
+    max_reads: int = 15,
+    max_commands: int = 30,
+    max_turns: int = 30,
+    sandbox: Any = None,
+    search: Search = search_sources,
+    fetch: Fetch = fetch_text,
+) -> dict[str, Any]:
+    """Run one research task and write result.json, transcript.json and sources/ to out_dir.
+
+    `answer_schema` is the JSON Schema of the answer; the default is a plain string.
+    `blocked` lists URL substrings that are neither returned by search nor fetched.
+    `max_reads` counts network reads; re-reading a stored source is free.
+    `sandbox` is a started `Sandbox`; with it the model also gets `bash` and `read_file`.
+    """
+    if (out_dir / "result.json").exists():
+        raise FileExistsError(f"{out_dir} already holds a result; use a new directory")
+    if client is None:
+        from openai import OpenAI
+
+        client = OpenAI()  # reads OPENAI_API_KEY and OPENAI_BASE_URL
+    answer_schema = answer_schema or {"type": "string"}
+    store = SourceStore(out_dir / "sources")
+    usage = {"turns": 0, "searches": 0, "reads": 0, "prompt_tokens": 0, "completion_tokens": 0}
+    limits = {"searches": max_searches, "reads": max_reads}
+    if sandbox:
+        usage["commands"], limits["commands"] = 0, max_commands
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": SYSTEM + (SANDBOX_SYSTEM if sandbox else "")},
+        {"role": "user", "content": task},
+    ]
+    result: dict[str, Any] | None = None
+    fetched: dict[str, dict[str, str]] = {}  # requested or final URL -> stored source
+
+    def run_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        nonlocal result
+        if name == "submit":
+            try:
+                jsonschema.validate(args.get("answer"), answer_schema)
+            except jsonschema.ValidationError as exc:
+                return {"ok": False, "errors": [f"answer: {exc.message}"]}
+            by_id = {r["source_id"]: r for r in store.records.values()}
+            verified, errors = check_evidence(args.get("evidence"), by_id, store.root)
+            if errors:
+                return {"ok": False, "errors": errors}
+            result = {"task": task, "answer": args["answer"], "evidence": verified, "model": model}
+            return {"ok": True}
+        if name not in {"search", "web_fetch"} | ({"bash", "read_file"} if sandbox else set()):
+            return {"ok": False, "error": f"unknown tool {name}"}
+        url = str(args.get("url", ""))
+        # Separate budgets, so that searching cannot use up the reads.
+        kind = {"search": "searches", "bash": "commands"}.get(name, "reads")
+        try:
+            if name == "web_fetch" and url in fetched:  # re-reading a stored page is local
+                record = fetched[url]
+            elif name == "read_file":  # the host reads the file; the model's word is not used
+                relative = str(args.get("path", "")).removeprefix("/work/")
+                path = (sandbox.workspace / relative).resolve()
+                if not path.is_relative_to(sandbox.workspace.resolve()) or not path.is_file():
+                    raise SourceError("path must be an existing file under /work")
+                if path.stat().st_size > MAX_FILE_BYTES:
+                    raise SourceError("the file exceeds 2 MiB; narrow it down with bash first")
+                try:
+                    text = path.read_bytes().decode()
+                except UnicodeDecodeError as exc:
+                    raise SourceError("the file is not UTF-8 text") from exc
+                named = sandbox.run(GIT_NAME.format(p=shlex.quote(relative)))
+                in_git = named["exit_code"] == 0 and GIT_NAMED.fullmatch(named["output"])
+                record = store.add(named["output"] if in_git else f"workspace:{relative}", text)
+            elif usage[kind] >= limits[kind]:
+                raise SourceError(f"no {kind} left in this run; work with what you have")
+            elif name == "bash":
+                usage[kind] += 1
+                command = str(args.get("command", ""))
+                if is_blocked(command, blocked):
+                    raise SourceError("this command names a source that is blocked for this run")
+                return {"ok": True, **sandbox.run(command)}
+            elif name == "search":
+                usage[kind] += 1
+                hits = search(str(args.get("query", "")), str(args.get("source") or "web"))
+                hits = [h for h in hits if not is_blocked(h["url"], blocked)]
+                note = {} if hits else {"note": "no results; use fewer or different keywords"}
+                return {"ok": True, "results": hits, **note}
+            else:
+                usage[kind] += 1
+                if is_blocked(url, blocked):
+                    raise SourceError("this source is blocked for this run")
+                final_url, text = fetch(url, blocked)
+                record = fetched[url] = fetched[final_url] = store.add(final_url, text)
+            lines = read_source(store.root, record["sha256"]).splitlines()
+            needle = str(args.get("find") or "").lower()
+            if needle:  # matching lines with two lines of context
+                hits = [i for i, line in enumerate(lines) if needle in line.lower()]
+                wanted = sorted(
+                    {j for i in hits for j in range(i - 2, i + 3) if 0 <= j < len(lines)}
+                )
+            else:
+                wanted = list(range(max(1, int(args.get("offset") or 1)) - 1, len(lines)))
+            page, size, shown = [], 0, 0
+            while shown < len(wanted) and size < PAGE_CHARS:
+                page.append(f"{wanted[shown] + 1}| {lines[wanted[shown]]}")
+                size += len(page[-1])
+                shown += 1
+            return {
+                "ok": True,
+                "source_id": record["source_id"],
+                "url": record["url"],
+                "total_lines": len(lines),
+                "next_offset": wanted[shown] + 1 if shown < len(wanted) else None,
+                "content": "\n".join(page),
+            }
+        except SourceError as exc:
+            return {"ok": False, "error": str(exc)}
+
+    try:
+        while result is None and usage["turns"] < max_turns:
+            usage["turns"] += 1
+            response = client.chat.completions.create(
+                model=model,
+                messages=messages,
+                tools=_tools(answer_schema, bool(sandbox)),
+                timeout=MODEL_TIMEOUT_SECONDS,
+            )
+            if response.usage:
+                usage["prompt_tokens"] += response.usage.prompt_tokens
+                usage["completion_tokens"] += response.usage.completion_tokens
+            message = response.choices[0].message
+            messages.append(message.model_dump(exclude_none=True))
+            if not message.tool_calls:
+                messages.append(
+                    {"role": "user", "content": "Continue with a tool call; finish with submit."}
+                )
+            for call in message.tool_calls or []:
+                try:
+                    args = json.loads(call.function.arguments)
+                    output = run_tool(call.function.name, args) if isinstance(args, dict) else None
+                except json.JSONDecodeError:
+                    output = None
+                output = output or {"ok": False, "error": "tool arguments must be one JSON object"}
+                if call.function.name != "submit":
+                    output["left"] = {kind: limits[kind] - usage[kind] for kind in limits}
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "content": json.dumps(output, ensure_ascii=False),
+                    }
+                )
+    finally:
+        (out_dir / "transcript.json").write_text(json.dumps(messages, ensure_ascii=False, indent=1))
+    if result is None:
+        raise ResearchError(f"no accepted submission after {usage['turns']} turns")
+    result["usage"] = usage
+    (out_dir / "result.json").write_text(json.dumps(result, ensure_ascii=False, indent=2))
+    return result

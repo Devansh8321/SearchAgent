@@ -1,0 +1,149 @@
+---
+name: search-agent
+description: Run a research sub-agent that searches GitHub issues, Stack Overflow, papers and the web, optionally clones and runs code in a Docker sandbox, and returns an answer whose every evidence quote was checked against a stored source. Use when you need facts with verifiable citations, a real bug report with its repository, commits and reproduction, the passage of a standard that states a rule, or candidate formats and tools for a new task family. Do not use for a question you can answer from files already on disk.
+---
+
+# search-agent
+
+`search-agent` runs one research task and writes a run directory. It accepts a
+result only when every evidence quote occurs verbatim in a source it stored.
+It checks nothing else: you judge whether the answer fits the task.
+
+Run every command from the directory that holds this file.
+
+## Before the first run
+
+```bash
+test -x .venv/bin/search-agent || { uv venv -p 3.12 .venv && uv pip install -e '.[dev]'; }
+test -n "$OPENAI_API_KEY" && test -n "$OPENAI_BASE_URL" || echo "model credentials are not set"
+```
+
+If the credentials are not set, stop and ask the user for them. Never print
+them. Optional: `GITHUB_TOKEN` and `STACKEXCHANGE_KEY` raise API limits; without
+`GITHUB_TOKEN` keep `--max-searches` at 8 or below. `--sandbox` needs Docker.
+
+A run takes 1 to 5 minutes and about 100,000 to 200,000 input tokens. Give the
+command a timeout of at least 15 minutes. Ask the user before starting more
+than a few runs.
+
+## Run
+
+```bash
+.venv/bin/search-agent run "<task>" \
+    --out runs/<new-name> --model <model> \
+    [--answer-schema <schema.json>] [--sandbox] \
+    [--block <text>]... [--max-searches 10] [--max-reads 15]
+.venv/bin/search-agent verify runs/<new-name>
+```
+
+- `--out` must be a new directory for every run. A directory that holds a
+  result is refused.
+- `--model` is a chat-completions model with tool calling. Use the model the
+  user names; `SEARCH_AGENT_MODEL` supplies a default.
+- Add `--sandbox` only when the task needs code: cloning a repository, checking
+  out a commit, building, running, reproducing.
+- Add one `--block` per source that must not be used. When the work concerns a
+  benchmark, block its repositories and organisation names.
+
+Exit code 0 prints the result as JSON. A non-zero exit with
+`ResearchError: no accepted submission` means the run found nothing it could
+support; there is no `result.json`.
+
+## Write the task
+
+One question per run. A good task states four things:
+
+1. **What to find**, as narrowly as you can. Name the repository when you know
+   it. "A closed bug in `pallets/click` where an option is displayed wrongly"
+   works; "decoder boundary bugs" drifts.
+2. **Where to look**: GitHub issues, Stack Overflow, papers, official
+   documentation.
+3. **What to quote**: "quote the symptom in the reporter's words and the root
+   cause as stated by a maintainer". The agent cites what you ask it to cite.
+4. **What to do in the sandbox**, step by step, when `--sandbox` is on: clone,
+   find the fix commit and its parent, check out the parent, run a named test
+   or a short script, report what was observed.
+
+Ask for "up to N" items, not "exactly N". A count the sources cannot meet makes
+the whole run fail.
+
+## Write the answer schema
+
+Without `--answer-schema` the answer is free text. To get fields you can use,
+pass a JSON Schema file:
+
+```json
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["issue_url", "repository", "fix_commit", "buggy_commit",
+               "changed_file", "environment", "commands", "observed"],
+  "properties": {
+    "issue_url": {"type": "string"},
+    "repository": {"type": "string"},
+    "fix_commit": {"type": "string"},
+    "buggy_commit": {"type": "string"},
+    "changed_file": {"type": "string"},
+    "environment": {"type": "string"},
+    "commands": {"type": "array", "items": {"type": "string"}},
+    "observed": {"type": "string"}
+  }
+}
+```
+
+For a list of findings use `"type": "array"` with `"minItems": 1`. Evidence is
+separate from the answer and always has the same shape; do not add it to the
+schema.
+
+## Read the result
+
+`runs/<name>/result.json` holds `answer`, `evidence` and `usage`. Each evidence
+item has `claim`, `quote`, `url` and `sha256`; the source text is
+`runs/<name>/sources/<sha256>.txt`.
+
+Before you use a result:
+
+1. Run `verify`. It must print `ok`.
+2. **Check relevance yourself.** Read each claim against its quote, and the
+   answer against your task. Quotes are always real; the conclusion drawn from
+   them may not follow, and the item found may not be what you asked for.
+3. **Read the `url` of each evidence item:**
+
+   | `url` form | Trust as |
+   | --- | --- |
+   | `https://...` | the page, issue or question at that address |
+   | `<origin>@<commit>:<path>` | a repository file at that commit, as reported inside the sandbox |
+   | `workspace:<path>` | a file the agent may have written itself: its notes, not a source |
+
+4. Treat the answer's own fields (commit hashes, commands, "observed") as
+   claims. Rely on one only when an `https://` or `<origin>@<commit>:<path>`
+   evidence item supports it, or after you re-run the command in
+   `runs/<name>/workspace`.
+
+When you report to the user, give the source URL and the quote for each fact,
+and say which facts have no supporting evidence.
+
+## When a run fails
+
+Read `runs/<name>/transcript.json`; it is written even on failure. Look at the
+tool results:
+
+| What you see | Do this |
+| --- | --- |
+| most searches return `"results": []` | narrow the task; name a repository; ask for fewer conditions |
+| `rate limit reached` | wait a minute, or set `GITHUB_TOKEN`, or lower `--max-searches` |
+| `no searches left` before anything was read | lower the ambition of the task, not the budget |
+| `search failed` on source `web` | the scraper is unreliable; rerun, or point the task at GitHub, Stack Overflow or papers |
+| `proxy or access-control page` | that site cannot be read from here; name another source |
+| repeated `quote does not occur verbatim` | the source lacks the passage the task demands; ask for a different quote |
+
+Change the task and run again in a new `--out` directory. Do not edit
+`result.json` or the files under `sources/`: `verify` will fail.
+
+## Do not
+
+- Do not present a result you have not verified and read.
+- Do not cite `workspace:` evidence as a source.
+- Do not reuse an `--out` directory or delete a failed one to hide it.
+- Do not ask for a reference solution to a benchmark task, and block benchmark
+  repositories when the task is about one.

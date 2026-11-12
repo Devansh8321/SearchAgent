@@ -1,0 +1,15 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["domain", "problem"],
+  "properties": {
+    "domain": {
+      "type": "string",
+      "description": "The technical area the cited sources place this problem in."
+    },
+    "problem": {
+      "type": "string",
+      "description": "The challenge a later step could turn into a task. State only what the evidence quotes support. Do not include a solution, tests, or an environment."
+    }
+  }
+}

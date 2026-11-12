@@ -1,0 +1,308 @@
+"""Search, source reading, and the on-disk store of every source that was read.
+
+The model never sees a source that is not stored here first, so a citation can
+only point at text this process actually fetched.
+
+GitHub issues and Stack Overflow questions are searched and read through their
+official APIs: the HTML pages load comments lazily or refuse non-browser clients.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import html
+import io
+import ipaddress
+import json
+import os
+import re
+import socket
+from collections.abc import Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import urlparse
+
+import httpx
+
+MAX_BYTES = 16 * 1024**2
+USER_AGENT = "search-agent/0.1 (+research)"
+SEARCH_SOURCES = ("web", "github_issues", "stackoverflow", "academic")
+GITHUB_API = "https://api.github.com"
+STACK_API = "https://api.stackexchange.com/2.3"
+OPENALEX_API = "https://api.openalex.org/works"
+GITHUB_ISSUE = re.compile(r"https?://github\.com/([^/]+)/([^/]+)/(?:issues|pull)/(\d+)")
+STACK_QUESTION = re.compile(r"https?://stackoverflow\.com/(?:questions|q)/(\d+)")
+
+# A proxy or bot wall answers with its own page instead of the source. Match the
+# page title or the landing path only: a real source may discuss these phrases.
+INTERCEPTION_TITLE = re.compile(
+    r"<title[^>]*>\s*(?:HIS Proxy Notification|Just a moment\.\.\.|Attention Required!"
+    r"|Access Denied|Web Page Blocked|Request Blocked|Security Check|[^<]*captcha)[^<]*</title>",
+    re.IGNORECASE,
+)
+INTERCEPTION_PATH = re.compile(r"^/(?:proxycontrolwarn|cdn-cgi/challenge-platform)/", re.IGNORECASE)
+
+
+class SourceError(RuntimeError):
+    """A search or a read failed; the message is safe to show the model."""
+
+
+def is_blocked(url: str, blocked: Sequence[str]) -> bool:
+    return any(part.lower() in url.lower() for part in blocked)
+
+
+def _check_public(url: str, blocked: Sequence[str]) -> None:
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise SourceError("only http(s) URLs can be fetched")
+    if is_blocked(url, blocked):
+        raise SourceError("this source is blocked for this run")
+    try:
+        infos = socket.getaddrinfo(parsed.hostname, None)
+    except OSError as exc:
+        raise SourceError("hostname does not resolve") from exc
+    if any(not ipaddress.ip_address(info[4][0]).is_global for info in infos):
+        raise SourceError("only public hosts can be fetched")
+
+
+def reject_interception(final_url: str, body: bytes) -> None:
+    head = body[:8192].decode("utf-8", errors="replace")
+    if INTERCEPTION_PATH.search(urlparse(final_url).path) or INTERCEPTION_TITLE.search(head):
+        raise SourceError(
+            "a proxy or access-control page was returned instead of the source; "
+            "do not retry this URL, use a different source"
+        )
+
+
+def _get(
+    url: str,
+    blocked: Sequence[str] = (),
+    *,
+    params: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[str, bytes, str]:
+    """GET one public URL. Returns (final URL, body, content type)."""
+
+    def check(request: httpx.Request) -> None:  # runs for every redirect hop too
+        _check_public(str(request.url), blocked)
+
+    try:
+        with (
+            httpx.Client(
+                follow_redirects=True,
+                timeout=30,
+                headers={"User-Agent": USER_AGENT, **(headers or {})},
+                event_hooks={"request": [check]},
+            ) as client,
+            client.stream("GET", url, params=params) as response,
+        ):
+            body = b""
+            for chunk in response.iter_bytes():
+                body += chunk
+                if len(body) > MAX_BYTES:
+                    raise SourceError("the response exceeds 16 MiB")
+            reject_interception(str(response.url), body)
+            if response.headers.get("x-ratelimit-remaining") == "0" or response.status_code == 429:
+                raise SourceError(f"{response.url.host} rate limit reached; use another source")
+            if response.status_code >= 400:
+                raise SourceError(f"the site returned HTTP {response.status_code}")
+            return str(response.url), body, response.headers.get("content-type", "")
+    except httpx.HTTPError as exc:
+        raise SourceError(f"the request failed ({type(exc).__name__})") from exc
+
+
+def _json(url: str, blocked: Sequence[str] = (), **kwargs: Any) -> Any:
+    try:
+        return json.loads(_get(url, blocked, **kwargs)[1])
+    except ValueError as exc:
+        raise SourceError("the API returned invalid JSON") from exc
+
+
+def _github_headers() -> dict[str, str]:
+    token = os.environ.get("GITHUB_TOKEN")  # without it: 10 searches/min, 60 reads/hour
+    return {"Accept": "application/vnd.github+json"} | (
+        {"Authorization": f"Bearer {token}"} if token else {}
+    )
+
+
+def _stack_params(**params: Any) -> dict[str, Any]:
+    key = os.environ.get("STACKEXCHANGE_KEY")  # without it: 300 requests/day
+    return {"site": "stackoverflow", **params} | ({"key": key} if key else {})
+
+
+def search(query: str, source: str = "web", limit: int = 8) -> list[dict[str, str]]:
+    """Search one source. Every hit is {title, url, snippet}."""
+    if source == "github_issues":
+        found = _json(
+            f"{GITHUB_API}/search/issues",
+            params={"q": query, "per_page": limit},
+            headers=_github_headers(),
+        )
+        hits = [
+            (
+                i["title"],
+                i["html_url"],
+                f"{i['state']}, {i['comments']} comments. {i.get('body') or ''}",
+            )
+            for i in found["items"]
+        ]
+    elif source == "stackoverflow":
+        found = _json(
+            f"{STACK_API}/search/advanced",
+            params=_stack_params(q=query, pagesize=limit, sort="relevance", order="desc"),
+        )
+        hits = [
+            (
+                html.unescape(i["title"]),
+                i["link"],
+                f"score {i['score']}, {i['answer_count']} answers"
+                f"{', one accepted' if i.get('accepted_answer_id') else ''}, "
+                f"tags: {' '.join(i['tags'])}",
+            )
+            for i in found["items"]
+        ]
+    elif source == "academic":
+        found = _json(
+            OPENALEX_API,
+            params={
+                "search": query,
+                "per-page": limit,
+                "select": "id,doi,title,publication_year,cited_by_count,open_access,"
+                "abstract_inverted_index",
+            },
+        )
+        hits = []
+        for work in found["results"]:
+            index = work.get("abstract_inverted_index") or {}
+            words = sorted(
+                (position, word) for word, places in index.items() for position in places
+            )
+            hits.append(
+                (
+                    work.get("title") or "",
+                    (work.get("open_access") or {}).get("oa_url") or work.get("doi") or work["id"],
+                    f"{work.get('publication_year')}, cited by {work.get('cited_by_count')}. "
+                    + " ".join(word for _, word in words),
+                )
+            )
+    elif source == "web":
+        from ddgs import DDGS
+
+        try:
+            rows = DDGS().text(query, max_results=limit)
+        except Exception as exc:  # ddgs raises its own hierarchy; all mean "no results now"
+            raise SourceError(f"search failed ({type(exc).__name__})") from exc
+        hits = [(r.get("title", ""), r["href"], r.get("body", "")) for r in rows if r.get("href")]
+    else:
+        raise SourceError(f"source must be one of {', '.join(SEARCH_SOURCES)}")
+    return [{"title": str(t)[:200], "url": u, "snippet": str(s)[:400]} for t, u, s in hits]
+
+
+def extract_text(body: bytes, content_type: str) -> str:
+    """Readable text of a PDF, an HTML page, or a plain-text response."""
+    if body.startswith(b"%PDF") or "pdf" in content_type:
+        from pypdf import PdfReader
+
+        text = "\n".join(page.extract_text() or "" for page in PdfReader(io.BytesIO(body)).pages)
+    elif "html" in content_type or body.lstrip()[:1] == b"<":
+        import trafilatura
+
+        text = trafilatura.extract(body, include_tables=True, favor_recall=True) or ""
+    else:
+        text = body.decode("utf-8", errors="replace")
+    if not text.strip():
+        raise SourceError("the page has no readable text (empty, blocked, or image-only)")
+    return text
+
+
+def _read_github_issue(
+    owner: str, repo: str, number: str, blocked: Sequence[str]
+) -> tuple[str, str]:
+    base = f"{GITHUB_API}/repos/{owner}/{repo}/issues/{number}"
+    issue = _json(base, blocked, headers=_github_headers())
+    comments = (
+        _json(f"{base}/comments", blocked, params={"per_page": 100}, headers=_github_headers())
+        if issue["comments"]
+        else []
+    )
+    labels = ", ".join(label["name"] for label in issue["labels"]) or "none"
+    parts = [
+        f"# {issue['title']}",
+        f"{issue['state']}, opened by {issue['user']['login']} on {issue['created_at'][:10]}, "
+        f"labels: {labels}",
+        issue.get("body") or "",
+    ]
+    for comment in comments:
+        parts.append(f"## Comment by {comment['user']['login']} on {comment['created_at'][:10]}")
+        parts.append(comment.get("body") or "")
+    return issue["html_url"], "\n\n".join(parts)
+
+
+def _read_stack_question(question_id: str, blocked: Sequence[str]) -> tuple[str, str]:
+    base = f"{STACK_API}/questions/{question_id}"
+    questions = _json(base, blocked, params=_stack_params(filter="withbody"))["items"]
+    if not questions:
+        raise SourceError("this Stack Overflow question does not exist")
+    question = questions[0]
+    answers = _json(
+        f"{base}/answers",
+        blocked,
+        params=_stack_params(filter="withbody", sort="votes", order="desc", pagesize=10),
+    )["items"]
+    if any("body" not in item for item in [question, *answers]):
+        # Seen once in development: the same request returned no bodies for some seconds.
+        raise SourceError("Stack Overflow returned this question without its text; retry later")
+    page = (
+        f"<h1>{question['title']}</h1><p>Question, score {question['score']}.</p>{question['body']}"
+    )
+    for answer in answers:
+        accepted = ", accepted" if answer["is_accepted"] else ""
+        page += f"<h2>Answer, score {answer['score']}{accepted}</h2>{answer['body']}"
+    document = f"<html><body><article>{page}</article></body></html>"
+    return question["link"], extract_text(document.encode(), "text/html")
+
+
+def fetch_text(url: str, blocked: Sequence[str] = ()) -> tuple[str, str]:
+    """Read one public URL. Returns (final URL, readable text)."""
+    if match := GITHUB_ISSUE.match(url):
+        return _read_github_issue(*match.groups(), blocked)
+    if match := STACK_QUESTION.match(url):
+        return _read_stack_question(match[1], blocked)
+    final_url, body, content_type = _get(url, blocked)
+    return final_url, extract_text(body, content_type)
+
+
+class SourceStore:
+    """Append-only store: one text file per distinct page content, named by its SHA-256."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        root.mkdir(parents=True, exist_ok=True)
+        self.records: dict[str, dict[str, str]] = {}
+
+    def add(self, url: str, text: str) -> dict[str, str]:
+        sha256 = hashlib.sha256(text.encode()).hexdigest()
+        if sha256 not in self.records:
+            (self.root / f"{sha256}.txt").write_bytes(text.encode())
+            record = {
+                "source_id": sha256[:12],
+                "url": url,
+                "sha256": sha256,
+                "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            }
+            with (self.root / "index.jsonl").open("a") as index:
+                index.write(json.dumps(record) + "\n")
+            self.records[sha256] = record
+        return self.records[sha256]
+
+    def get(self, source_id: str) -> dict[str, str] | None:
+        return next((r for r in self.records.values() if r["source_id"] == source_id), None)
+
+
+def read_source(root: Path, sha256: str) -> str:
+    """Stored text of a source, refused if the file no longer matches its hash."""
+    data = (root / f"{sha256}.txt").read_bytes()  # bytes: text mode would rewrite \r\n
+    if hashlib.sha256(data).hexdigest() != sha256:
+        raise SourceError(f"stored source {sha256[:12]} does not match its SHA-256")
+    return data.decode()
