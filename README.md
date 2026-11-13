@@ -94,8 +94,9 @@ curl -s "http://127.0.0.1:8080/search?q=sqlite+wal&format=json" | head
 
 Set `SEARXNG_URL=http://127.0.0.1:8080` in the package `.env` (loaded by the
 CLI). The compose stack binds `127.0.0.1:8080` only; JSON is enabled in
-`searxng/core-config/settings.yml`. GitHub issues, Stack Overflow, and OpenAlex
-do not use SearXNG.
+`searxng/core-config/settings.yml`. The request limiter is off because this
+instance is loopback-only and the agent is the client. GitHub issues, Stack
+Overflow, and OpenAlex do not use SearXNG.
 
 GitHub and Stack Overflow go through their APIs because the HTML pages load
 comments lazily or answer non-browser clients with HTTP 403. Both work without
