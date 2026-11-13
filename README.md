@@ -12,7 +12,12 @@ submission raises an error; it never returns a guess.
 
 ```bash
 uv venv -p 3.12 .venv && uv pip install -e '.[dev]'
-export OPENAI_API_KEY=... OPENAI_BASE_URL=...      # any OpenAI-compatible endpoint
+# copy .env.example to .env and set OPENAI_* plus SEARXNG_URL
+
+# Private SearXNG for source=web (once)
+cp searxng/.env.example searxng/.env
+# set SEARXNG_SECRET=$(openssl rand -hex 32) in searxng/.env
+cd searxng && docker compose up -d && cd ..
 
 # Answer a question from sources
 .venv/bin/search-agent run "How large is the SQLite WAL header? Cite sqlite.org." \
@@ -74,7 +79,23 @@ use up the reads. Each tool result tells the model what is left.
 | `github_issues` | GitHub search API, GitHub query syntax | Issues API: the issue or pull request with its comments |
 | `stackoverflow` | Stack Exchange API | Stack Exchange API: the question with its ten top-voted answers |
 | `academic` | OpenAlex | the open-access URL when one exists |
-| `web` | `ddgs` scraper | HTTP GET, then `trafilatura` (HTML) or `pypdf` (PDF) |
+| `web` | local SearXNG (`SEARXNG_URL`) | HTTP GET, then `trafilatura` (HTML) or `pypdf` (PDF) |
+
+### Local SearXNG (`web`)
+
+`web` search calls a private SearXNG on the loopback interface. There is no
+public scrape and no silent fallback.
+
+```bash
+cp searxng/.env.example searxng/.env   # set SEARXNG_SECRET
+cd searxng && docker compose up -d
+curl -s "http://127.0.0.1:8080/search?q=sqlite+wal&format=json" | head
+```
+
+Set `SEARXNG_URL=http://127.0.0.1:8080` in the package `.env` (loaded by the
+CLI). The compose stack binds `127.0.0.1:8080` only; JSON is enabled in
+`searxng/core-config/settings.yml`. GitHub issues, Stack Overflow, and OpenAlex
+do not use SearXNG.
 
 GitHub and Stack Overflow go through their APIs because the HTML pages load
 comments lazily or answer non-browser clients with HTTP 403. Both work without
@@ -210,8 +231,9 @@ the agent to write the instruction, the container, the tests, or a solution.
   no size limit.
 - **GitHub and Stack Overflow search match all words.** A sentence-like query
   returns nothing. The tool description says so, and models still do it.
-- **The `web` source is a keyless scraper.** On the development host it returned
-  results for 25-75% of queries. Use a keyed search API for volume.
+- **`web` needs a running SearXNG.** If `SEARXNG_URL` is unset or the instance
+  is down, web search fails with a clear error. Upstream engines can still
+  return empty results when they block the instance.
 - **Unreadable pages are refused**: pages that need JavaScript, a login or OCR.
   Many paywalled papers fall here.
 - **Stack Exchange once returned questions without their text** for some
