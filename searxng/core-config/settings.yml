@@ -6,12 +6,13 @@ use_default_settings:
     keep_only:
       - duckduckgo
       - brave
-      - wikipedia
 
 server:
   # Placeholder only. Set SEARXNG_SECRET in searxng/.env (see .env.example).
   secret_key: "change-me-set-SEARXNG_SECRET-in-dotenv"
-  limiter: true
+  # Private loopback only (compose binds 127.0.0.1). Limiter/botdetection expects
+  # proxy headers and 429s the agent; leave it off for this local stack.
+  limiter: false
   image_proxy: false
 
 search:
