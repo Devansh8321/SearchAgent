@@ -18,6 +18,7 @@ import jsonschema
 
 from .sources import (
     SEARCH_SOURCES,
+    Scrape,
     SourceError,
     SourceStore,
     fetch_text,
@@ -218,6 +219,7 @@ def research(
     sandbox: Any = None,
     search: Search = search_sources,
     fetch: Fetch = fetch_text,
+    scrape: Scrape | None = None,
 ) -> dict[str, Any]:
     """Run one research task and write result.json, transcript.json and sources/ to out_dir.
 
@@ -225,6 +227,8 @@ def research(
     `blocked` lists URL substrings that are neither returned by search nor fetched.
     `max_reads` counts network reads; re-reading a stored source is free.
     `sandbox` is a started `Sandbox`; with it the model also gets `bash` and `read_file`.
+    `scrape` is an optional Chromium fallback used only when `fetch` is the default
+    `fetch_text` (injectable in tests).
     """
     if (out_dir / "result.json").exists():
         raise FileExistsError(f"{out_dir} already holds a result; use a new directory")
@@ -232,6 +236,10 @@ def research(
         from openai import OpenAI
 
         client = OpenAI()  # reads OPENAI_API_KEY and OPENAI_BASE_URL
+    if scrape is not None and fetch is fetch_text:
+
+        def fetch(url: str, blocked: Sequence[str] = ()) -> tuple[str, str]:
+            return fetch_text(url, blocked, scrape=scrape)
     answer_schema = answer_schema or {"type": "string"}
     store = SourceStore(out_dir / "sources")
     usage = {"turns": 0, "searches": 0, "reads": 0, "prompt_tokens": 0, "completion_tokens": 0}

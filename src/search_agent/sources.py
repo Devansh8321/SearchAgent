@@ -17,7 +17,7 @@ import json
 import os
 import re
 import socket
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -42,6 +42,23 @@ INTERCEPTION_TITLE = re.compile(
     re.IGNORECASE,
 )
 INTERCEPTION_PATH = re.compile(r"^/(?:proxycontrolwarn|cdn-cgi/challenge-platform)/", re.IGNORECASE)
+
+# Short HTML that still looks like a JS app shell (local-deep-research style).
+SPA_TEXT_THRESHOLD = 200
+SPA_SIGNALS = (
+    'id="root"',
+    "id='root'",
+    'id="app"',
+    "id='app'",
+    "__NEXT_DATA__",
+    "__NUXT__",
+    "enable JavaScript",
+    "enable javascript",
+    "requires javascript",
+    "noscript",
+)
+
+Scrape = Callable[[str, Sequence[str]], tuple[str, str]]
 
 
 class SourceError(RuntimeError):
@@ -310,14 +327,68 @@ def _read_stack_question(question_id: str, blocked: Sequence[str]) -> tuple[str,
     return question["link"], extract_text(document.encode(), "text/html")
 
 
-def fetch_text(url: str, blocked: Sequence[str] = ()) -> tuple[str, str]:
-    """Read one public URL. Returns (final URL, readable text)."""
+def _is_pdf(body: bytes, content_type: str) -> bool:
+    return body.startswith(b"%PDF") or "pdf" in content_type
+
+
+def _looks_like_spa_shell(body: bytes) -> bool:
+    if len(body) > 200_000:
+        return False
+    head = body[:50_000].decode("utf-8", errors="replace").lower()
+    return any(signal.lower() in head for signal in SPA_SIGNALS)
+
+
+def _needs_browser_fallback(body: bytes, content_type: str, text: str | None) -> bool:
+    """True when static extract failed or only recovered a thin SPA shell."""
+    if _is_pdf(body, content_type):
+        return False
+    if text is None or not text.strip():
+        return True
+    return _looks_like_spa_shell(body) and len(text.strip()) < SPA_TEXT_THRESHOLD
+
+
+def fetch_text(
+    url: str,
+    blocked: Sequence[str] = (),
+    *,
+    scrape: Scrape | None = None,
+) -> tuple[str, str]:
+    """Read one public URL. Returns (final URL, readable text).
+
+    When a normal GET yields HTML with no usable article text (empty extract or
+    a thin SPA shell), retries once via headless Chromium + Readability.
+    """
     if match := GITHUB_ISSUE.match(url):
         return _read_github_issue(*match.groups(), blocked)
     if match := STACK_QUESTION.match(url):
         return _read_stack_question(match[1], blocked)
     final_url, body, content_type = _get(url, blocked)
-    return final_url, extract_text(body, content_type)
+    if _is_pdf(body, content_type):
+        return final_url, extract_text(body, content_type)
+
+    text: str | None
+    try:
+        text = extract_text(body, content_type)
+    except SourceError as exc:
+        if "no readable text" not in str(exc):
+            raise
+        text = None
+
+    if not _needs_browser_fallback(body, content_type, text):
+        assert text is not None
+        return final_url, text
+
+    scrape_fn = scrape
+    if scrape_fn is None:
+        from .browser import scrape as scrape_fn
+
+    try:
+        return scrape_fn(url, blocked)
+    except SourceError as exc:
+        detail = str(exc)
+        if "static and browser" in detail or "playwright" in detail.lower() or "Chromium" in detail:
+            raise
+        raise SourceError(f"{detail}; static and browser fetch both failed") from exc
 
 
 class SourceStore:
