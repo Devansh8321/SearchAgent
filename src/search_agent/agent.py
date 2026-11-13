@@ -35,6 +35,24 @@ PASSAGE_CONTEXT_LINES = 2
 PASSAGE_MAX_CHARS = 4_000
 PASSAGE_MIN_WORDS = 3
 PASSAGE_MIN_TOKEN = 5
+FIND_EMPTY_NOTE = (
+    "no lines matched find; the page is stored (total_lines={n}); "
+    "try another phrase or omit find"
+)
+FIND_EXTRACT_NOTE = (
+    "find had no literal line match; showing exact passages copied from the page"
+)
+EXTRACT_PAGE_CHARS = 80_000
+EXTRACT_TIMEOUT_SECONDS = 60
+EXTRACTOR_SYSTEM = """You extract verbatim passages from a stored page.
+
+- You do not answer the research task. You do not paraphrase, summarize, or invent.
+- The user gives a find query and the page text.
+- Reply with zero or more passages copied exactly as they appear in the page.
+- One passage per line. Each passage must be a contiguous copy from the page
+  (at least 16 characters). Prefer passages that address the find query.
+- If nothing on the page fits, reply with an empty message.
+- Never add labels, bullets, quotation marks around the passage, or commentary."""
 
 SYSTEM = """You are a research agent. Answer the task from sources you read in this session.
 
@@ -68,6 +86,7 @@ GIT_NAMED = re.compile(r"\S+@[0-9a-f]{40}:\S.*")
 
 Search = Callable[[str, str], list[dict[str, str]]]
 Fetch = Callable[[str, Sequence[str]], tuple[str, str]]
+Extract = Callable[[str, str], list[str]]  # (find, page_text) -> candidate passages
 
 
 class ResearchError(RuntimeError):
@@ -137,7 +156,9 @@ def _tools(answer_schema: dict[str, Any], sandbox: bool) -> list[dict[str, Any]]
             "web_fetch",
             "Read a URL as numbered text lines. Returns source_id, and next_offset when more "
             "text remains. `offset` continues from a line; `find` returns only the lines that "
-            "contain a phrase, with context. Re-reading a URL does not use the web budget.",
+            "contain a phrase, with context. If find matches nothing, a note says so (the page "
+            "is still stored); a substantial find may also return exact copied passages. "
+            "Re-reading a URL does not use the web budget.",
             {
                 "url": {"type": "string"},
                 "offset": {"type": "integer", "minimum": 1},
@@ -157,6 +178,58 @@ def _tools(answer_schema: dict[str, Any], sandbox: bool) -> list[dict[str, Any]]
 def _normalize(text: str) -> str:
     # PDF and HTML extraction rewrap sentences and keep ligatures; word order must still match.
     return " ".join(unicodedata.normalize("NFKC", text).split())
+
+
+def _find_is_substantial(find: str) -> bool:
+    text = find.strip()
+    return "?" in text or len(text.split()) >= 4 or len(text) >= 40
+
+
+def _filter_exact_passages(raw: str, candidates: Sequence[str]) -> list[str]:
+    """Keep only candidates that occur verbatim (normalized) in the stored page."""
+    normalized = _normalize(raw)
+    kept: list[str] = []
+    seen: set[str] = set()
+    for candidate in candidates:
+        text = candidate.strip()
+        key = _normalize(text)
+        if len(key) < MIN_QUOTE_CHARS or key not in normalized or key in seen:
+            continue
+        seen.add(key)
+        kept.append(text)
+    return kept
+
+
+def _wanted_lines_for_passages(lines: list[str], passages: Sequence[str]) -> list[int]:
+    wanted: set[int] = set()
+    for passage in passages:
+        center = _line_index_for_anchor(lines, passage)
+        if center is None:
+            continue
+        for index in range(center - PASSAGE_CONTEXT_LINES, center + PASSAGE_CONTEXT_LINES + 1):
+            if 0 <= index < len(lines):
+                wanted.add(index)
+    return sorted(wanted)
+
+
+def _call_extractor(
+    client: Any, model: str, find: str, page: str, usage: dict[str, int]
+) -> list[str]:
+    body = page if len(page) <= EXTRACT_PAGE_CHARS else page[:EXTRACT_PAGE_CHARS] + "\n…"
+    response = client.chat.completions.create(
+        model=model,
+        messages=[
+            {"role": "system", "content": EXTRACTOR_SYSTEM},
+            {"role": "user", "content": f"find:\n{find}\n\n---\npage:\n{body}"},
+        ],
+        timeout=EXTRACT_TIMEOUT_SECONDS,
+        temperature=0,
+    )
+    if response.usage:
+        usage["prompt_tokens"] += response.usage.prompt_tokens or 0
+        usage["completion_tokens"] += response.usage.completion_tokens or 0
+    text = (response.choices[0].message.content or "").strip()
+    return [line.strip() for line in text.splitlines() if line.strip()]
 
 
 def _anchor_in_source(quote: str, normalized_source: str) -> str | None:
@@ -295,6 +368,7 @@ def research(
     search: Search = search_sources,
     fetch: Fetch = fetch_text,
     scrape: Scrape | None = None,
+    extract: Extract | None = None,
 ) -> dict[str, Any]:
     """Run one research task and write result.json, transcript.json and sources/ to out_dir.
 
@@ -304,6 +378,8 @@ def research(
     `sandbox` is a started `Sandbox`; with it the model also gets `bash` and `read_file`.
     `scrape` is an optional Chromium fallback used only when `fetch` is the default
     `fetch_text` (injectable in tests).
+    `extract` is an optional (find, page) -> passages used after a substantial find miss
+    (injectable in tests; default calls the chat model with EXTRACTOR_SYSTEM).
     """
     if (out_dir / "result.json").exists():
         raise FileExistsError(f"{out_dir} already holds a result; use a new directory")
@@ -318,6 +394,7 @@ def research(
     answer_schema = answer_schema or {"type": "string"}
     store = SourceStore(out_dir / "sources")
     usage = {"turns": 0, "searches": 0, "reads": 0, "prompt_tokens": 0, "completion_tokens": 0}
+    extract_fn = extract
     limits = {"searches": max_searches, "reads": max_reads}
     if sandbox:
         usage["commands"], limits["commands"] = 0, max_commands
@@ -388,13 +465,28 @@ def research(
                     raise SourceError("this source is blocked for this run")
                 final_url, text = fetch(url, blocked)
                 record = fetched[url] = fetched[final_url] = store.add(final_url, text)
-            lines = read_source(store.root, record["sha256"]).splitlines()
-            needle = str(args.get("find") or "").lower()
+            raw = read_source(store.root, record["sha256"])
+            lines = raw.splitlines()
+            find = str(args.get("find") or "")
+            needle = find.lower()
+            note: str | None = None
             if needle:  # matching lines with two lines of context
                 hits = [i for i, line in enumerate(lines) if needle in line.lower()]
                 wanted = sorted(
                     {j for i in hits for j in range(i - 2, i + 3) if 0 <= j < len(lines)}
                 )
+                if not hits:
+                    note = FIND_EMPTY_NOTE.format(n=len(lines))
+                    if _find_is_substantial(find):
+                        if extract_fn is not None:
+                            candidates = extract_fn(find, raw)
+                        else:
+                            candidates = _call_extractor(client, model, find, raw, usage)
+                        kept = _filter_exact_passages(raw, candidates)
+                        mapped = _wanted_lines_for_passages(lines, kept) if kept else []
+                        if mapped:
+                            wanted = mapped
+                            note = FIND_EXTRACT_NOTE
             else:
                 wanted = list(range(max(1, int(args.get("offset") or 1)) - 1, len(lines)))
             page, size, shown = [], 0, 0
@@ -402,7 +494,7 @@ def research(
                 page.append(f"{wanted[shown] + 1}| {lines[wanted[shown]]}")
                 size += len(page[-1])
                 shown += 1
-            return {
+            result_body: dict[str, Any] = {
                 "ok": True,
                 "source_id": record["source_id"],
                 "url": record["url"],
@@ -410,6 +502,9 @@ def research(
                 "next_offset": wanted[shown] + 1 if shown < len(wanted) else None,
                 "content": "\n".join(page),
             }
+            if note:
+                result_body["note"] = note
+            return result_body
         except SourceError as exc:
             return {"ok": False, "error": str(exc)}
 

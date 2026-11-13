@@ -54,9 +54,9 @@ runs them:
 | Tool | What the host does | Citable |
 | --- | --- | --- |
 | `search(query, source)` | queries one source, returns titles, URLs, snippets | no |
-| `web_fetch(url, offset, find)` | reads the URL, stores the text, returns numbered lines | yes |
+| `web_fetch(url, offset, find)` | reads the URL, stores text, returns numbered lines; empty `find` notes the miss; substantial miss may show exact extracted passages | yes |
 | `bash(command)` | runs the command in the sandbox | no |
-| `read_file(path, offset, find)` | reads a workspace file, stores the text | yes |
+| `read_file(path, offset, find)` | reads a workspace file, stores the text (`find` as in `web_fetch`) | yes |
 | `submit(answer, evidence)` | validates the answer and every evidence item | n/a |
 
 Three rules do the work:
@@ -253,6 +253,9 @@ the agent to write the instruction, the container, the tests, or a solution.
   default; empty or SPA-shell HTML falls back once to Playwright. Captchas,
   logins, and OCR-only pages are still refused. Missing Chromium is a clear
   error (`playwright install chromium`), not a silent skip.
+- **`find` is literal first.** A miss returns a note (the page is still stored).
+  A substantial find may call a host-side extractor; only exact page substrings
+  are shown—paraphrases are dropped and the miss stands.
 - **Stack Exchange once returned questions without their text** for some
   seconds. That is reported to the model as an error; the cause is unknown.
 - One run is sequential and holds its transcript in memory.

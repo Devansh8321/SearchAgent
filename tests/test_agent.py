@@ -207,6 +207,69 @@ def test_rereading_a_stored_page_is_local_and_can_find_a_phrase(tmp_path):
     assert fetches == [URL] and result["usage"]["reads"] == 1
     assert [line.split("|")[0] for line in found["content"].splitlines()] == ["10", "11", "12"]
     assert found["total_lines"] == 12 and found["next_offset"] is None
+    assert "note" not in found
+
+
+def test_empty_find_returns_a_note_and_skips_short_extract(tmp_path):
+    calls: list[str] = []
+
+    def extract(find, page):
+        calls.append(find)
+        raise AssertionError("short find must not call extract")
+
+    with pytest.raises(ResearchError):
+        run(
+            tmp_path,
+            [
+                ("web_fetch", {"url": URL}),
+                ("web_fetch", {"url": URL, "find": "zzzx"}),
+            ],
+            extract=extract,
+            max_turns=2,
+        )
+    miss = tool_outputs(tmp_path)[1]
+    assert miss["ok"] and miss["content"] == ""
+    assert "no lines matched find" in miss["note"] and "total_lines=3" in miss["note"]
+    assert calls == []
+
+
+def test_substantial_find_miss_shows_exact_extracted_passages(tmp_path):
+    def extract(find, page):
+        assert "header size" in find
+        return ["The WAL header is 32 bytes in size and consists of eight"]
+
+    with pytest.raises(ResearchError):
+        run(
+            tmp_path,
+            [
+                ("web_fetch", {"url": URL}),
+                ("web_fetch", {"url": URL, "find": "what is the WAL header size in bytes?"}),
+            ],
+            extract=extract,
+            max_turns=2,
+        )
+    found = tool_outputs(tmp_path)[1]
+    assert found["ok"] and "32 bytes" in found["content"]
+    assert found["note"].startswith("find had no literal line match")
+
+
+def test_extracted_paraphrase_is_dropped_and_find_stays_empty(tmp_path):
+    def extract(find, page):
+        return ["The WAL header measures sixty-four bytes exactly here"]
+
+    with pytest.raises(ResearchError):
+        run(
+            tmp_path,
+            [
+                ("web_fetch", {"url": URL}),
+                ("web_fetch", {"url": URL, "find": "how large is the WAL header really?"}),
+            ],
+            extract=extract,
+            max_turns=2,
+        )
+    miss = tool_outputs(tmp_path)[1]
+    assert miss["content"] == ""
+    assert "no lines matched find" in miss["note"]
 
 
 def test_searching_cannot_use_up_the_reads(tmp_path):

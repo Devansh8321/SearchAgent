@@ -30,11 +30,9 @@ Ops: `cp searxng/.env.example searxng/.env`, set `SEARXNG_SECRET`, `docker compo
 
 **Shipped:** `browser.py` (lazy Playwright sync Chromium + `readability-lxml`), hooked from `fetch_text` when static HTML is empty or a thin SPA shell. PDF / GitHub / SO API paths unchanged. Interception runs on rendered HTML. Injectable `scrape=` for tests; optional `@pytest.mark.playwright`. One-time `playwright install chromium`. No Perplexica paraphrase extractor; stored text stays full article for verbatim `submit`.
 
-### 3. Clearer empty `find` on `web_fetch`
+### 3. Clearer empty `find` on `web_fetch` — done (with §6)
 
-A successful fetch with `find` matching zero lines today returns `ok: true`, `total_lines > 0`, and `content: ""`. That looks like a blank page (see `seed-dns` + RFC 1035).
-
-Return an explicit note, e.g. no lines matched `find`; the page is stored (`total_lines=N`); try another phrase or omit `find`.
+**Shipped with §6:** literal `find` miss always returns a `note` (page stored, try another phrase). No blank-page look (`seed-dns`).
 
 ### 4. Repeated identical quote rejects → show the passage again — done
 
@@ -52,15 +50,9 @@ Today we only put `open_access.oa_url` (else DOI / id) in the hit. `oa_url` may 
 
 Then `web_fetch` can extract the paper with `pypdf` instead of only the abs page. Scholar via SearXNG does not give that second link cleanly; OpenAlex does.
 
-### 6. `focus` on `web_fetch`, with its own extractor prompt
+### 6. Semantic help via `find` (no `focus` arg) — done
 
-Local Deep Research's `fetch_content(url, focus)` is a good way to read a long page. `focus` is the question or claim this page was opened to answer. A second model, with its own system prompt, pulls the relevant passages. That prompt is an extractor: it does not answer the task, and it does not paraphrase. One quote per line, copied as written.
-
-`find` stays the literal line match. `focus` is for when the agent knows what it wants but not the wording on the page.
-
-Each returned line must be a substring of the stored page before it is shown back. Drop anything that is not. The model's reply is not stored as the citable text. The research agent copies from the checked passages into `submit`, and the existing quote check still applies. Local Deep Research instructs the extractor to quote verbatim and does not perform this check.
-
-Separate from the headless Chrome fallback. Chrome gets the text onto disk. `focus` chooses which stored passages to show.
+**Shipped with §3:** No new arg. Literal `find` first. On miss + substantial query (`?`, ≥4 words, or ≥40 chars), a host-side extractor (`EXTRACTOR_SYSTEM`) runs on the already-stored page. Only normalized exact substrings are shown (numbered); paraphrases drop and the miss note stays. Extractor output is never stored. `submit` still verbatim-checks.
 
 ### 7. Still open / lower priority
 
@@ -81,9 +73,8 @@ Separate from the headless Chrome fallback. Chrome gets the text onto disk. `foc
 ## Implementation order (suggested)
 
 1. ~~**Chromium scrape fallback.**~~ done
-2. Empty-`find` note (small, local).
+2. ~~Empty-`find` note + substring-checked extract on substantial miss.~~ done
 3. ~~Quote-reject response includes a stored passage window.~~ done
 4. Academic search: prefer OpenAlex `pdf_url` in hits.
 5. ~~SearXNG behind `web` search.~~ done
 6. Multi-query `search` when we want the next search UX pass.
-7. `focus` on `web_fetch`: a separate extractor prompt, and drop any line that is not in the stored page.
