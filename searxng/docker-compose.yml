@@ -1,0 +1,34 @@
+# Private SearXNG for search-agent web search.
+# https://docs.searxng.org/admin/installation-docker.html
+#
+#   cp .env.example .env
+#   docker compose up -d
+#   curl -s "http://127.0.0.1:8080/search?q=test&format=json" | head
+
+name: searxng
+
+services:
+  core:
+    container_name: searxng-core
+    image: docker.io/searxng/searxng:${SEARXNG_VERSION:-latest}
+    restart: unless-stopped
+    ports:
+      - ${SEARXNG_HOST:-127.0.0.1}:${SEARXNG_PORT:-8080}:8080
+    env_file: ./.env
+    volumes:
+      - ./core-config/:/etc/searxng/:Z
+      - core-data:/var/cache/searxng/
+    depends_on:
+      - valkey
+
+  valkey:
+    container_name: searxng-valkey
+    image: docker.io/valkey/valkey:9-alpine
+    command: valkey-server --save 300 1 --save 60 1000 --loglevel warning
+    restart: unless-stopped
+    volumes:
+      - valkey-data:/data/
+
+volumes:
+  core-data:
+  valkey-data:

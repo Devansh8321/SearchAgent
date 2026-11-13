@@ -1,0 +1,24 @@
+# Overlay for search-agent. JSON format is required; keep a short engine list for latency.
+# SEARXNG_SECRET in searxng/.env overwrites server.secret_key when the image starts.
+
+use_default_settings:
+  engines:
+    keep_only:
+      - duckduckgo
+      - brave
+      - wikipedia
+
+server:
+  # Placeholder only. Set SEARXNG_SECRET in searxng/.env (see .env.example).
+  secret_key: "change-me-set-SEARXNG_SECRET-in-dotenv"
+  limiter: true
+  image_proxy: false
+
+search:
+  safe_search: 0
+  formats:
+    - html
+    - json
+
+valkey:
+  url: valkey://valkey:6379/0
