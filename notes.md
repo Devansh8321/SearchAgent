@@ -20,20 +20,15 @@ The model can already call `search` several times in one pass. Each call is one 
 
 ### 1. SearXNG instead of `ddgs` for `web` — done
 
-Private SearXNG under `searxng/` (compose: core + Valkey on `127.0.0.1:8080`).
-Agent `web` search calls `SEARXNG_URL` JSON API. Same hit shape: title, URL, snippet.
-GitHub issues, Stack Overflow, and OpenAlex stay on their own APIs.
+**Motivation (why we switched):** `ddgs` scraped a public search page with no API key and returned results only ~25–75% of the time on the development host; empty searches burned turns before any `web_fetch`. Local SearXNG is a small server on `127.0.0.1` with a stable JSON API (`/search?format=json`). Same hit shape (title, URL, snippet). Only `web` changed; GitHub / Stack Overflow / OpenAlex stayed on their APIs.
+
+**Shipped:** `searxng/` compose (core + Valkey on `127.0.0.1:8080`), `SEARXNG_URL` in package `.env`, limiter off for loopback. Side-by-side reruns confirmed web hits are usable; source *choice* is still the model’s job.
 
 Ops: `cp searxng/.env.example searxng/.env`, set `SEARXNG_SECRET`, `docker compose up -d`.
-Package `.env` needs `SEARXNG_URL=http://127.0.0.1:8080`.
 
-Perplexica note: its `academic_search` still goes through the **same SearXNG server** with engines `arxiv`, `google scholar`, `pubmed`. We keep academic on OpenAlex.
+### 2. Headless Chrome / Chromium scraper as fetch fallback — done
 
-### 2. Headless Chrome as fetch fallback (no extractor)
-
-When a plain GET / `trafilatura` returns no readable text, retry that URL in headless Chrome (Playwright), then keep the article text (Readability-style), and store that text like any other fetch.
-
-Do **not** adopt Perplexica’s quality-mode extractor that rewrites the page into paraphrased bullets. That fights verbatim `submit`. Browser → stored full text → same quote check.
+**Shipped:** `browser.py` (lazy Playwright sync Chromium + `readability-lxml`), hooked from `fetch_text` when static HTML is empty or a thin SPA shell. PDF / GitHub / SO API paths unchanged. Interception runs on rendered HTML. Injectable `scrape=` for tests; optional `@pytest.mark.playwright`. One-time `playwright install chromium`. No Perplexica paraphrase extractor; stored text stays full article for verbatim `submit`.
 
 ### 3. Clearer empty `find` on `web_fetch`
 
@@ -59,7 +54,17 @@ Today we only put `open_access.oa_url` (else DOI / id) in the hit. `oa_url` may 
 
 Then `web_fetch` can extract the paper with `pypdf` instead of only the abs page. Scholar via SearXNG does not give that second link cleanly; OpenAlex does.
 
-### 6. Still open / lower priority
+### 6. `focus` on `web_fetch`, with its own extractor prompt
+
+Local Deep Research's `fetch_content(url, focus)` is a good way to read a long page. `focus` is the question or claim this page was opened to answer. A second model, with its own system prompt, pulls the relevant passages. That prompt is an extractor: it does not answer the task, and it does not paraphrase. One quote per line, copied as written.
+
+`find` stays the literal line match. `focus` is for when the agent knows what it wants but not the wording on the page.
+
+Each returned line must be a substring of the stored page before it is shown back. Drop anything that is not. The model's reply is not stored as the citable text. The research agent copies from the checked passages into `submit`, and the existing quote check still applies. Local Deep Research instructs the extractor to quote verbatim and does not perform this check.
+
+Separate from the headless Chrome fallback. Chrome gets the text onto disk. `focus` chooses which stored passages to show.
+
+### 7. Still open / lower priority
 
 - Three queries per `search` call, one budget unit per call. Useful (see `seed-click` wasting searches before `repo:`), not started yet.
 - Embedding filter on snippets. Still leaning no. Dedupe identical URLs only if we merge multi-query results.
@@ -69,17 +74,18 @@ Then `web_fetch` can extract the paper with `pypdf` instead of only the abs page
 
 | Run | Lesson |
 | --- | --- |
-| `runs/wal` | Quotes can be real while the cited site is not the one asked for |
+| `runs/wal` → `wal-searxng` | ddgs cited a blog; SearXNG cited sqlite.org |
 | `runs/seed-git-pack` | Paraphrased submits until turn limit; need passage re-show, not more retries |
-| `runs/seed-tar` / `seed-elf` | Official docs + verbatim quotes work |
-| `runs/seed-dns` | RFC loaded; empty `content` was a bad `find`, not a failed GET |
+| `runs/seed-tar-searxng` | Found GNU docs first; abandoned after quote >1000 chars; fell back to Wikipedia |
+| `runs/seed-dns` / `dns-searxng` | Bad `find` on RFC looked empty; SearXNG later hit RFC 1912 |
 | `runs/seed-click` | GitHub API works without a token; model must add `repo:` itself |
 
 ## Implementation order (suggested)
 
-1. Empty-`find` note (small, local).
-2. Quote-reject response includes a stored passage window.
-3. Academic search: prefer OpenAlex `pdf_url` in hits.
-4. ~~SearXNG behind `web` search.~~ done
-5. Playwright fallback when extract_text finds nothing.
+1. ~~**Chromium scrape fallback.**~~ done
+2. Empty-`find` note (small, local).
+3. Quote-reject response includes a stored passage window.
+4. Academic search: prefer OpenAlex `pdf_url` in hits.
+5. ~~SearXNG behind `web` search.~~ done
 6. Multi-query `search` when we want the next search UX pass.
+7. `focus` on `web_fetch`: a separate extractor prompt, and drop any line that is not in the stored page.

@@ -15,13 +15,15 @@ Run every command from the directory that holds this file.
 
 ```bash
 test -x .venv/bin/search-agent || { uv venv -p 3.12 .venv && uv pip install -e '.[dev]'; }
+uv run playwright install chromium   # once; needed for JS-page web_fetch fallback
 test -n "$OPENAI_API_KEY" && test -n "$OPENAI_BASE_URL" || echo "model credentials are not set"
 test -n "$SEARXNG_URL" || echo "SEARXNG_URL is not set (needed for source=web)"
 ```
 
 If the credentials are not set, stop and ask the user for them. Never print
 them. For `web` search, SearXNG must be up (`cd searxng && docker compose up -d`)
-and `SEARXNG_URL=http://127.0.0.1:8080` set. Optional: `GITHUB_TOKEN` and
+and `SEARXNG_URL=http://127.0.0.1:8080` set. Chromium is only used when a
+static HTML fetch has no readable text. Optional: `GITHUB_TOKEN` and
 `STACKEXCHANGE_KEY` raise API limits; without `GITHUB_TOKEN` keep
 `--max-searches` at 8 or below. `--sandbox` needs Docker.
 
@@ -139,6 +141,8 @@ tool results:
 | `SEARXNG_URL is not set` / SearXNG request failed | start `searxng/docker-compose.yml` and set `SEARXNG_URL=http://127.0.0.1:8080` |
 | empty `results` on source `web` | upstream engines returned nothing; narrow the query or retry later |
 | `proxy or access-control page` | that site cannot be read from here; name another source |
+| `playwright install chromium` / Chromium failed | run `uv run playwright install chromium` once |
+| `static and browser fetch both failed` | page needs login/OCR or is empty after JS; pick another URL |
 | repeated `quote does not occur verbatim` | the source lacks the passage the task demands; ask for a different quote |
 
 Change the task and run again in a new `--out` directory. Do not edit

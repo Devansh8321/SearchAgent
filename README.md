@@ -12,6 +12,7 @@ submission raises an error; it never returns a guess.
 
 ```bash
 uv venv -p 3.12 .venv && uv pip install -e '.[dev]'
+uv run playwright install chromium   # once; JS-page fallback for web_fetch
 # copy .env.example to .env and set OPENAI_* plus SEARXNG_URL
 
 # Private SearXNG for source=web (once)
@@ -79,7 +80,7 @@ use up the reads. Each tool result tells the model what is left.
 | `github_issues` | GitHub search API, GitHub query syntax | Issues API: the issue or pull request with its comments |
 | `stackoverflow` | Stack Exchange API | Stack Exchange API: the question with its ten top-voted answers |
 | `academic` | OpenAlex | the open-access URL when one exists |
-| `web` | local SearXNG (`SEARXNG_URL`) | HTTP GET, then `trafilatura` (HTML) or `pypdf` (PDF) |
+| `web` | local SearXNG (`SEARXNG_URL`) | HTTP GET, then `trafilatura` (HTML) or `pypdf` (PDF); empty/SPA HTML retries once in headless Chromium + Readability |
 
 ### Local SearXNG (`web`)
 
@@ -112,6 +113,16 @@ A response whose title or landing path is a proxy or bot-wall page (company
 proxy notification, Cloudflare challenge, "Access Denied") is refused and not
 stored. The signatures are `INTERCEPTION_TITLE` and `INTERCEPTION_PATH` in
 `sources.py`.
+
+When a static GET yields HTML with no usable article text (empty extract or a
+thin SPA shell), `web_fetch` retries **once** in headless Chromium and runs
+Readability on the rendered page. The stored text is still the full article;
+`submit` still requires a verbatim quote. PDFs and GitHub / Stack Overflow API
+readers never use the browser. Install the browser binary once after deps:
+
+```bash
+uv run playwright install chromium
+```
 
 ## Sandbox
 
@@ -235,8 +246,10 @@ the agent to write the instruction, the container, the tests, or a solution.
 - **`web` needs a running SearXNG.** If `SEARXNG_URL` is unset or the instance
   is down, web search fails with a clear error. Upstream engines can still
   return empty results when they block the instance.
-- **Unreadable pages are refused**: pages that need JavaScript, a login or OCR.
-  Many paywalled papers fall here.
+- **JS-heavy pages may recover via Chromium.** Static `trafilatura` is still the
+  default; empty or SPA-shell HTML falls back once to Playwright. Captchas,
+  logins, and OCR-only pages are still refused. Missing Chromium is a clear
+  error (`playwright install chromium`), not a silent skip.
 - **Stack Exchange once returned questions without their text** for some
   seconds. That is reported to the model as an error; the cause is unknown.
 - One run is sequential and holds its transcript in memory.
@@ -262,15 +275,18 @@ line-range locations, host-measured artifacts, and the search gateway.
 
 ```bash
 .venv/bin/pytest -q && .venv/bin/ruff check .
-.venv/bin/pytest -q -m 'not docker'      # skip the two tests that start a container
+.venv/bin/pytest -q -m 'not docker and not playwright'   # skip container + live browser
+.venv/bin/pytest -q -m playwright                        # needs: playwright install chromium
 ```
 
 Tests use a scripted model, a fake search and fetch, canned API replies and a
-fake sandbox. No test calls a model or the network.
+fake sandbox. Default tests do not call a model or the network; the optional
+`playwright` marker hits a live page.
 
 | File | Content |
 | --- | --- |
 | `src/search_agent/agent.py` | the loop, tool definitions, evidence check, `verify` |
 | `src/search_agent/sources.py` | search sources, readers, interception check, source store |
+| `src/search_agent/browser.py` | lazy Playwright Chromium + Readability fallback for `web_fetch` |
 | `src/search_agent/sandbox.py` | the Docker container |
 | `src/search_agent/__main__.py` | command line |
