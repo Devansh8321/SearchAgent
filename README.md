@@ -67,8 +67,9 @@ Three rules do the work:
    `{claim, source_id, quote}`. The `source_id` must come from this run, and
    the quote (16 to 1,000 characters) must occur in the stored text. Whitespace
    and Unicode forms are normalised; word order is not.
-3. **A rejected submission returns its errors**, and the model may read again
-   and resubmit until the turn limit.
+3. **A rejected submission returns its errors** (and, on a verbatim miss, a
+   numbered `passages` window from the stored source). The model may copy from
+   that window or read again and resubmit until the turn limit.
 
 Searches, reads and commands have separate budgets, so that searching cannot
 use up the reads. Each tool result tells the model what is left.
@@ -234,6 +235,8 @@ the agent to write the instruction, the container, the tests, or a solution.
 - **Only quotes are checked.** Whether a quote supports its claim, and whether
   the answer fits the task, is not checked. In one live run the agent returned
   a correctly quoted GitHub issue that was only loosely related to the question.
+  A verbatim reject may include a `passages` window from the stored source so
+  the model can copy the exact lines instead of paraphrasing again.
 - **Sandbox provenance is self-reported.** The origin URL and commit in a source
   name come from git inside the container, which the model controls. The host
   does not clone again to confirm them.

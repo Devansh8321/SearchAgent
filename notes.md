@@ -36,11 +36,9 @@ A successful fetch with `find` matching zero lines today returns `ok: true`, `to
 
 Return an explicit note, e.g. no lines matched `find`; the page is stored (`total_lines=N`); try another phrase or omit `find`.
 
-### 4. Repeated identical quote rejects → show the passage again
+### 4. Repeated identical quote rejects → show the passage again — done
 
-On `submit`, if the quote fails the verbatim check, do not only return the error string. Re-surface a window of the **already stored** source around what the model tried to quote (or a `find` on a distinctive substring of the failed quote). Re-reading a stored URL is free; no need to hit the network again.
-
-If the same bad quote is submitted again unchanged, keep refusing and keep showing the stored passage so the model copies instead of paraphrasing (`seed-git-pack` loop).
+**Shipped:** On verbatim `submit` failure, `check_evidence` attaches a numbered ±2-line `passages` window from the already-stored source (longest word-run / token near-miss). Same bad quote refused again still returns the window. No network; `verify` unchanged.
 
 ### 5. Academic hits: prefer OpenAlex `pdf_url`
 
@@ -84,7 +82,7 @@ Separate from the headless Chrome fallback. Chrome gets the text onto disk. `foc
 
 1. ~~**Chromium scrape fallback.**~~ done
 2. Empty-`find` note (small, local).
-3. Quote-reject response includes a stored passage window.
+3. ~~Quote-reject response includes a stored passage window.~~ done
 4. Academic search: prefer OpenAlex `pdf_url` in hits.
 5. ~~SearXNG behind `web` search.~~ done
 6. Multi-query `search` when we want the next search UX pass.

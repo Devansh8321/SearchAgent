@@ -143,7 +143,7 @@ tool results:
 | `proxy or access-control page` | that site cannot be read from here; name another source |
 | `playwright install chromium` / Chromium failed | run `uv run playwright install chromium` once |
 | `static and browser fetch both failed` | page needs login/OCR or is empty after JS; pick another URL |
-| repeated `quote does not occur verbatim` | the source lacks the passage the task demands; ask for a different quote |
+| `quote does not occur verbatim` (+ optional `passages`) | copy the numbered window in `passages`, or `web_fetch` with `find`; do not paraphrase |
 
 Change the task and run again in a new `--out` directory. Do not edit
 `result.json` or the files under `sources/`: `verify` will fail.

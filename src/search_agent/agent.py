@@ -31,6 +31,10 @@ MODEL_TIMEOUT_SECONDS = 900
 PAGE_CHARS = 12_000
 MIN_QUOTE_CHARS = 16
 MAX_QUOTE_CHARS = 1_000
+PASSAGE_CONTEXT_LINES = 2
+PASSAGE_MAX_CHARS = 4_000
+PASSAGE_MIN_WORDS = 3
+PASSAGE_MIN_TOKEN = 5
 
 SYSTEM = """You are a research agent. Answer the task from sources you read in this session.
 
@@ -155,13 +159,73 @@ def _normalize(text: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", text).split())
 
 
+def _anchor_in_source(quote: str, normalized_source: str) -> str | None:
+    """Longest word-run (or token) from `quote` that appears in the normalized source."""
+    words = quote.split()
+    for length in range(len(words), PASSAGE_MIN_WORDS - 1, -1):
+        for start in range(0, len(words) - length + 1):
+            run = " ".join(words[start : start + length])
+            if run in normalized_source:
+                return run
+    tokens = sorted({w for w in words if len(w) >= PASSAGE_MIN_TOKEN}, key=len, reverse=True)
+    for token in tokens:
+        if token in normalized_source:
+            return token
+    return None
+
+
+def _line_index_for_anchor(lines: list[str], anchor: str) -> int | None:
+    """Map a normalized-source anchor to a 0-based line in the raw stored file."""
+    needle = _normalize(anchor)
+    if not needle:
+        return None
+    # Prefer a single line that already holds the anchor.
+    for index, line in enumerate(lines):
+        if needle in _normalize(line):
+            return index
+    # Multi-line anchors: walk a rolling normalized window.
+    for index in range(len(lines)):
+        chunk = _normalize("\n".join(lines[index : index + PASSAGE_CONTEXT_LINES * 2 + 1]))
+        if needle in chunk:
+            return index
+    return None
+
+
+def _passage_window(raw_text: str, quote: str) -> str | None:
+    """Numbered ±2-line window near a near-miss quote, or None if nothing matches."""
+    lines = raw_text.splitlines()
+    if not lines:
+        return None
+    normalized_source = _normalize(raw_text)
+    anchor = _anchor_in_source(_normalize(quote), normalized_source)
+    if anchor is None:
+        return None
+    center = _line_index_for_anchor(lines, anchor)
+    if center is None:
+        return None
+    lo = max(0, center - PASSAGE_CONTEXT_LINES)
+    hi = min(len(lines), center + PASSAGE_CONTEXT_LINES + 1)
+    page: list[str] = []
+    size = 0
+    for index in range(lo, hi):
+        row = f"{index + 1}| {lines[index]}"
+        if size + len(row) > PASSAGE_MAX_CHARS and page:
+            break
+        page.append(row)
+        size += len(row) + 1
+    return "\n".join(page) if page else None
+
+
 def check_evidence(
     evidence: Any, records: dict[str, dict[str, str]], sources: Path
-) -> tuple[list[dict[str, str]], list[str]]:
-    """Bind each claim to a stored source. Returns (verified items, error messages)."""
+) -> tuple[list[dict[str, str]], list[str], list[dict[str, Any]]]:
+    """Bind each claim to a stored source.
+
+    Returns (verified items, error messages, passages for verbatim failures).
+    """
     if not isinstance(evidence, list) or not evidence:
-        return [], ["evidence must be a nonempty list"]
-    verified, errors = [], []
+        return [], ["evidence must be a nonempty list"], []
+    verified, errors, passages = [], [], []
     for index, item in enumerate(evidence):
         where = f"evidence[{index}]"
         if not isinstance(item, dict) or any(
@@ -178,11 +242,22 @@ def check_evidence(
         if not MIN_QUOTE_CHARS <= len(quote) <= MAX_QUOTE_CHARS:
             errors.append(f"{where}.quote must be {MIN_QUOTE_CHARS}-{MAX_QUOTE_CHARS} characters")
             continue
-        if quote not in _normalize(read_source(sources, record["sha256"])):
+        raw = read_source(sources, record["sha256"])
+        if quote not in _normalize(raw):
             errors.append(
                 f"{where}.quote does not occur verbatim in the source; "
                 "re-read it and copy the exact passage"
             )
+            window = _passage_window(raw, item["quote"])
+            if window:
+                passages.append(
+                    {
+                        "evidence_index": index,
+                        "source_id": record["source_id"],
+                        "url": record["url"],
+                        "content": window,
+                    }
+                )
             continue
         verified.append(
             {
@@ -191,7 +266,7 @@ def check_evidence(
                 **{key: record[key] for key in ("source_id", "url", "sha256")},
             }
         )
-    return verified, errors
+    return verified, errors, passages
 
 
 def verify(out_dir: Path) -> list[str]:
@@ -261,9 +336,14 @@ def research(
             except jsonschema.ValidationError as exc:
                 return {"ok": False, "errors": [f"answer: {exc.message}"]}
             by_id = {r["source_id"]: r for r in store.records.values()}
-            verified, errors = check_evidence(args.get("evidence"), by_id, store.root)
+            verified, errors, passages = check_evidence(
+                args.get("evidence"), by_id, store.root
+            )
             if errors:
-                return {"ok": False, "errors": errors}
+                refuse: dict[str, Any] = {"ok": False, "errors": errors}
+                if passages:
+                    refuse["passages"] = passages
+                return refuse
             result = {"task": task, "answer": args["answer"], "evidence": verified, "model": model}
             return {"ok": True}
         if name not in {"search", "web_fetch"} | ({"bash", "read_file"} if sandbox else set()):

@@ -120,7 +120,48 @@ def test_rejects_an_invented_quote_and_lets_the_model_repair(tmp_path):
     )
     rejected = [o for o in tool_outputs(tmp_path) if o.get("errors")]
     assert "does not occur verbatim" in rejected[0]["errors"][0]
+    passage = rejected[0]["passages"][0]
+    assert passage["evidence_index"] == 0
+    assert "WAL" in passage["content"] and "32" in passage["content"]
     assert result["usage"]["turns"] == 3
+
+
+def test_paraphrase_near_miss_shows_nearby_stored_lines(tmp_path):
+    bad = "The WAL header is thirty-two bytes in size and consists of eight big-endian"
+    with pytest.raises(ResearchError):
+        run(tmp_path, [("web_fetch", {"url": URL}), submit(quote=bad)], max_turns=2)
+    rejected = next(o for o in tool_outputs(tmp_path) if o.get("errors"))
+    assert "does not occur verbatim" in rejected["errors"][0]
+    content = rejected["passages"][0]["content"]
+    assert "1|" in content or "2|" in content
+    assert "32 bytes" in content
+
+
+def test_nonsense_quote_has_errors_without_passages(tmp_path):
+    bad = "zzzxqwv completely unrelated gibberish phrase here"
+    with pytest.raises(ResearchError):
+        run(tmp_path, [("web_fetch", {"url": URL}), submit(quote=bad)], max_turns=2)
+    rejected = next(o for o in tool_outputs(tmp_path) if o.get("errors"))
+    assert "does not occur verbatim" in rejected["errors"][0]
+    assert "passages" not in rejected
+
+
+def test_repeated_identical_bad_quotes_keep_showing_passages(tmp_path):
+    bad = "The WAL header is 64 bytes in size"
+    result = run(
+        tmp_path,
+        [
+            ("web_fetch", {"url": URL}),
+            submit(quote=bad),
+            submit(quote=bad),
+            submit(),
+        ],
+    )
+    rejected = [o for o in tool_outputs(tmp_path) if o.get("errors")]
+    assert len(rejected) == 2
+    assert rejected[0]["passages"][0]["content"] == rejected[1]["passages"][0]["content"]
+    assert "32" in rejected[0]["passages"][0]["content"]
+    assert result["answer"] == "32 bytes"
 
 
 def test_rejects_a_source_id_that_was_never_fetched(tmp_path):
