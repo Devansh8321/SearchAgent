@@ -9,11 +9,16 @@ import sys
 from contextlib import ExitStack
 from pathlib import Path
 
+from dotenv import load_dotenv
+
 from .agent import research, verify
 from .sandbox import DEFAULT_IMAGE, Sandbox
 
 
 def main() -> None:
+    # Load search-agent/.env, then the current directory. Existing env wins.
+    load_dotenv(Path(__file__).resolve().parents[2] / ".env")
+    load_dotenv()
     parser = argparse.ArgumentParser(prog="search-agent")
     commands = parser.add_subparsers(dest="command", required=True)
     run = commands.add_parser("run", help="research one task")

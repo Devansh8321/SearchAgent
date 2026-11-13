@@ -131,6 +131,59 @@ def _stack_params(**params: Any) -> dict[str, Any]:
     return {"site": "stackoverflow", **params} | ({"key": key} if key else {})
 
 
+def _searxng_base() -> str:
+    """Base URL of the private SearXNG instance (no trailing slash)."""
+    raw = (os.environ.get("SEARXNG_URL") or "").strip().rstrip("/")
+    if not raw:
+        raise SourceError(
+            "SEARXNG_URL is not set; start searxng/docker-compose.yml and set "
+            "SEARXNG_URL=http://127.0.0.1:8080"
+        )
+    parsed = urlparse(raw)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        raise SourceError("SEARXNG_URL must be an http(s) URL")
+    return raw
+
+
+def _searxng_search(query: str, limit: int) -> list[tuple[str, str, str]]:
+    """Query local SearXNG. Bypasses the public-host check used for web_fetch."""
+    base = _searxng_base()
+    url = f"{base}/search"
+    try:
+        with httpx.Client(
+            follow_redirects=True,
+            timeout=30,
+            headers={"User-Agent": USER_AGENT},
+        ) as client:
+            response = client.get(url, params={"q": query, "format": "json"})
+    except httpx.HTTPError as exc:
+        raise SourceError(
+            f"SearXNG request failed ({type(exc).__name__}); "
+            "is searxng/docker-compose.yml running?"
+        ) from exc
+    if response.status_code >= 400:
+        raise SourceError(f"SearXNG returned HTTP {response.status_code}")
+    try:
+        data = response.json()
+    except ValueError as exc:
+        raise SourceError(
+            "SearXNG returned non-JSON; enable json in searxng/core-config/settings.yml"
+        ) from exc
+    results = data.get("results") if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        raise SourceError("SearXNG JSON is missing a results list")
+    hits: list[tuple[str, str, str]] = []
+    for row in results:
+        if not isinstance(row, dict) or not row.get("url"):
+            continue
+        title = str(row.get("title") or "")
+        snippet = str(row.get("content") or title)
+        hits.append((title, str(row["url"]), snippet))
+        if len(hits) >= limit:
+            break
+    return hits
+
+
 def search(query: str, source: str = "web", limit: int = 8) -> list[dict[str, str]]:
     """Search one source. Every hit is {title, url, snippet}."""
     if source == "github_issues":
@@ -187,13 +240,7 @@ def search(query: str, source: str = "web", limit: int = 8) -> list[dict[str, st
                 )
             )
     elif source == "web":
-        from ddgs import DDGS
-
-        try:
-            rows = DDGS().text(query, max_results=limit)
-        except Exception as exc:  # ddgs raises its own hierarchy; all mean "no results now"
-            raise SourceError(f"search failed ({type(exc).__name__})") from exc
-        hits = [(r.get("title", ""), r["href"], r.get("body", "")) for r in rows if r.get("href")]
+        hits = _searxng_search(query, limit)
     else:
         raise SourceError(f"source must be one of {', '.join(SEARCH_SOURCES)}")
     return [{"title": str(t)[:200], "url": u, "snippet": str(s)[:400]} for t, u, s in hits]

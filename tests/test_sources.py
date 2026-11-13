@@ -78,7 +78,7 @@ def test_a_question_returned_without_text_is_an_error(api):
         fetch_text("https://stackoverflow.com/q/42")
 
 
-def test_each_search_source_returns_the_same_hit_shape(api):
+def test_each_search_source_returns_the_same_hit_shape(api, monkeypatch):
     replies, calls = api
     replies["https://api.github.com/search/issues"] = {"items": [ISSUE]}
     replies["https://api.stackexchange.com/2.3/search/advanced"] = {"items": [QUESTION]}
@@ -95,9 +95,16 @@ def test_each_search_source_returns_the_same_hit_shape(api):
             }
         ]
     }
+    monkeypatch.setenv("SEARXNG_URL", "http://127.0.0.1:8080")
+    monkeypatch.setattr(
+        sources,
+        "_searxng_search",
+        lambda query, limit: [("WAL docs", "https://sqlite.org/wal.html", "header is 32 bytes")],
+    )
     issue = search("repo:acme/db wal", "github_issues")[0]
     question = search("wal shrink", "stackoverflow")[0]
     paper = search("aries", "academic")[0]
+    web = search("sqlite wal", "web")[0]
     assert issue == {
         "title": ISSUE["title"],
         "url": ISSUE["html_url"],
@@ -107,9 +114,96 @@ def test_each_search_source_returns_the_same_hit_shape(api):
     assert question["snippet"] == "score 4, 1 answers, one accepted, tags: sqlite wal"
     assert paper["url"] == "https://doi.org/10.1/x"
     assert paper["snippet"] == "1992, cited by 9. A recovery method"
+    assert web == {
+        "title": "WAL docs",
+        "url": "https://sqlite.org/wal.html",
+        "snippet": "header is 32 bytes",
+    }
     assert calls[0][1]["q"] == "repo:acme/db wal" and calls[1][1]["site"] == "stackoverflow"
     with pytest.raises(SourceError, match="source must be one of"):
         search("x", "bing")
+
+
+def test_web_search_requires_searxng_url(monkeypatch):
+    monkeypatch.delenv("SEARXNG_URL", raising=False)
+    with pytest.raises(SourceError, match="SEARXNG_URL is not set"):
+        search("sqlite", "web")
+
+
+def test_searxng_maps_json_results(monkeypatch):
+    monkeypatch.setenv("SEARXNG_URL", "http://127.0.0.1:8080")
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {
+                "results": [
+                    {
+                        "title": "SQLite WAL",
+                        "url": "https://sqlite.org/wal.html",
+                        "content": "The WAL header is 32 bytes.",
+                    },
+                    {"title": "No URL", "content": "skip"},
+                    {
+                        "title": "Second",
+                        "url": "https://example.com/two",
+                        "content": "",
+                    },
+                ]
+            }
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, params=None):
+            assert url == "http://127.0.0.1:8080/search"
+            assert params == {"q": "wal", "format": "json"}
+            return FakeResponse()
+
+    monkeypatch.setattr(sources.httpx, "Client", FakeClient)
+    hits = search("wal", "web", limit=8)
+    assert hits == [
+        {
+            "title": "SQLite WAL",
+            "url": "https://sqlite.org/wal.html",
+            "snippet": "The WAL header is 32 bytes.",
+        },
+        {"title": "Second", "url": "https://example.com/two", "snippet": "Second"},
+    ]
+
+
+def test_searxng_empty_results(monkeypatch):
+    monkeypatch.setenv("SEARXNG_URL", "http://127.0.0.1:8080")
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {"results": []}
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, params=None):
+            return FakeResponse()
+
+    monkeypatch.setattr(sources.httpx, "Client", FakeClient)
+    assert search("nothing", "web") == []
 
 
 @pytest.mark.parametrize(
