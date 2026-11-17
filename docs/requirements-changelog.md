@@ -1,0 +1,19 @@
+# Requirements changelog (mirrored from SRS)
+
+The authoritative SRS markdown lives in `../Search_Agent_Plan/` (outside this git root). This file tracks decisions that affect the `search-agent` implementation so PRs remain auditable.
+
+## v0.4.1 — R12/R13 search annotations (this slice)
+
+| ID | Decision | Implementation note |
+|---|---|---|
+| **R12** | Keep, simplify | `signals.py`: `lexical_relevance` (heuristic) + `matched_terms` + `source_type`. Provider order unchanged. **Semantic embeddings deferred** — do not report R12 as fully complete. |
+| **R13** | Keep, simplify | Run-scoped `seen_before` / `already_fetched` on search hits. History awareness only — **not** full evidence-novelty detection. |
+| **R03** | Removed | No ranking engine / candidate registry product. Tiny URL set exists only for R13. |
+| **R11** | Absorbed into R12 | Never discard a valid hit solely for low lexical/semantic similarity. |
+| **R14** | Absorbed into R19 | Topic vs task-worthiness stays seed-adequacy review. |
+| **R15** | Removed | Revisit via tool history; no `list_candidates` unless a real limit appears. |
+
+### Flag semantics
+
+- `seen_before`: discovered in an **earlier search call** this `research()` run; annotate whole batch against a **pre-batch snapshot**.
+- `already_fetched`: successful **`web_fetch`** acquisition this run (including cache re-read). **`read_file` does not set it.**

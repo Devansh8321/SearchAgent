@@ -454,3 +454,147 @@ def test_unknown_purpose_is_rejected(tmp_path):
 def test_load_seed_schema_matches_package_file():
     schema = load_seed_schema()
     assert schema["required"] == ["domain", "problem"]
+
+
+ISSUE = "https://github.com/org/repo/issues/42"
+SURVEY = "https://example.org/distributed-training-overview"
+
+
+def _search_hits(query, source):
+    return [
+        {"title": "Distributed training overview", "url": SURVEY, "snippet": "survey of methods"},
+        {
+            "title": "ProcessGroupNCCL watchdog timeout",
+            "url": ISSUE,
+            "snippet": "Training hangs when one worker exits.",
+        },
+        {
+            "title": "ProcessGroupNCCL watchdog timeout",
+            "url": ISSUE,
+            "snippet": "duplicate row in same batch",
+        },
+    ]
+
+
+def test_search_signals_snapshot_fetch_and_new_run_reset(tmp_path):
+    pages = {ISSUE: SEED_PAGE, SURVEY: "A broad overview of distributed training.\n"}
+
+    def fetch(url, blocked):
+        return url, pages[url]
+
+    # First run: batch duplicates are not seen_before; later search sees them; fetch marks web.
+    run(
+        tmp_path,
+        [
+            ("search", {"query": "ProcessGroupNCCL watchdog", "source": "web"}),
+            ("search", {"query": "ProcessGroupNCCL watchdog", "source": "web"}),
+            ("web_fetch", {"url": ISSUE}),
+            ("search", {"query": "ProcessGroupNCCL watchdog", "source": "web"}),
+            submit(quote=SEED_QUOTE),
+        ],
+        search=_search_hits,
+        fetch=fetch,
+    )
+    outputs = tool_outputs(tmp_path)
+    first, second, _fetched, third = outputs[0], outputs[1], outputs[2], outputs[3]
+    assert [r["url"] for r in first["results"]] == [SURVEY, ISSUE, ISSUE]
+    assert [r["signals"]["seen_before"] for r in first["results"]] == [False, False, False]
+    assert first["results"][1]["signals"]["source_type"] == "github_issue"
+    assert "matched_terms" in first["results"][1]["signals"]
+    assert isinstance(first["results"][1]["signals"]["lexical_relevance"], float)
+    assert all(r["signals"]["seen_before"] for r in second["results"])
+    assert all(not r["signals"]["already_fetched"] for r in second["results"])
+    assert third["results"][1]["signals"]["already_fetched"] is True
+    assert third["results"][0]["signals"]["already_fetched"] is False
+
+    # Fresh run resets history flags.
+    other = tmp_path / "run2"
+    with pytest.raises(ResearchError):
+        research(
+            "again",
+            out_dir=other,
+            model="fake",
+            client=ScriptedModel(
+                [("search", {"query": "ProcessGroupNCCL watchdog", "source": "web"})]
+            ),
+            search=_search_hits,
+            fetch=fetch,
+            max_turns=1,
+        )
+    fresh = [json.loads(m["content"]) for m in json.loads((other / "transcript.json").read_text()) if m["role"] == "tool"][0]
+    assert all(not r["signals"]["seen_before"] for r in fresh["results"])
+    assert all(not r["signals"]["already_fetched"] for r in fresh["results"])
+
+
+def test_failed_web_fetch_does_not_set_already_fetched(tmp_path):
+    def fetch(url, blocked):
+        raise SourceError("upstream 404")
+
+    with pytest.raises(ResearchError):
+        run(
+            tmp_path,
+            [
+                ("search", {"query": "ProcessGroupNCCL watchdog", "source": "web"}),
+                ("web_fetch", {"url": ISSUE}),
+                ("search", {"query": "ProcessGroupNCCL watchdog", "source": "web"}),
+            ],
+            search=_search_hits,
+            fetch=fetch,
+            max_turns=3,
+        )
+    outputs = tool_outputs(tmp_path)
+    assert outputs[1]["ok"] is False
+    assert all(not r["signals"]["already_fetched"] for r in outputs[2]["results"])
+
+
+def test_low_lexical_hit_remains_in_provider_order(tmp_path):
+    def search(query, source):
+        return [
+            {
+                "title": "Kubernetes networking survey",
+                "url": "https://example.org/k8s-survey",
+                "snippet": "broad overview of CNI plugins",
+            },
+            {
+                "title": "Obscure EADDRINUSE race in CNI restart",
+                "url": "https://github.com/org/cni/issues/7",
+                "snippet": "kernel errno only on rapid restart",
+            },
+        ]
+
+    with pytest.raises(ResearchError):
+        run(
+            tmp_path,
+            [("search", {"query": "kubernetes networking overlay", "source": "web"})],
+            search=search,
+            max_turns=1,
+        )
+    results = tool_outputs(tmp_path)[0]["results"]
+    assert [r["url"] for r in results] == [
+        "https://example.org/k8s-survey",
+        "https://github.com/org/cni/issues/7",
+    ]
+    assert results[1]["signals"]["lexical_relevance"] <= results[0]["signals"]["lexical_relevance"]
+
+
+def test_can_fetch_earlier_lower_ranked_url_without_research(tmp_path):
+    pages = {
+        SURVEY: "overview text long enough for quotes here.\n",
+        ISSUE: SEED_PAGE,
+    }
+
+    def fetch(url, blocked):
+        return url, pages[url]
+
+    result = run(
+        tmp_path,
+        [
+            ("search", {"query": "ProcessGroupNCCL watchdog", "source": "web"}),
+            ("web_fetch", {"url": ISSUE}),
+            submit(quote=SEED_QUOTE, answer="watchdog hang"),
+        ],
+        search=_search_hits,
+        fetch=fetch,
+    )
+    assert result["evidence"][0]["url"] == ISSUE
+    assert tool_outputs(tmp_path)[0]["results"][1]["url"] == ISSUE

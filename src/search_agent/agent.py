@@ -16,6 +16,7 @@ from typing import Any
 
 import jsonschema
 
+from .signals import RunURLTracker
 from .sources import (
     SEARCH_SOURCES,
     Scrape,
@@ -58,7 +59,10 @@ SYSTEM = """You are a research agent. Answer the task from sources you read in t
 
 - Use search to find candidates and web_fetch to read them. For bugs, error messages and
   workarounds search github_issues and stackoverflow first; for methods and measurements
-  search academic; use web for standards and official documentation.
+  search academic; use web for standards and official documentation. Search hits may include
+  signals (lexical_relevance heuristic + matched_terms, source_type, seen_before,
+  already_fetched); still read the title and snippet, and do not drop a hit only because
+  lexical_relevance is low.
 - Search snippets are leads, not evidence. Only text returned by web_fetch can be cited.
   web_fetch reads a GitHub issue with its comments and a Stack Overflow question with its
   answers.
@@ -77,7 +81,13 @@ messages and workarounds search github_issues and stackoverflow first; for metho
 measurements search academic; use web for standards and official documentation. Refine
 queries from the current evidence gap (missing trigger, version, expected behavior),
 not only from the initial brief. Prefer specific failures, constraints, methods and
-observable behavior over surveys and tutorials.
+observable behavior over surveys and tutorials. Search hits include signals:
+lexical_relevance (a simple overlap heuristic, not a calibrated probability),
+matched_terms, source_type, seen_before (URL from an earlier search this run), and
+already_fetched (URL successfully web_fetch'd this run). Still read title and snippet;
+prefer leads that may add task-relevant facts or close an evidence gap; avoid needless
+re-fetching; revisit an already_fetched source when useful. Similar sources can still
+hold complementary evidence. Do not discard a hit only because lexical_relevance is low.
 
 EVIDENCE: Search snippets are leads, never citations. Only text returned by web_fetch
 (or read_file when a sandbox is enabled) can be cited. web_fetch reads a GitHub issue
@@ -182,10 +192,13 @@ def _tools(answer_schema: dict[str, Any], sandbox: bool) -> list[dict[str, Any]]
         *(sandbox_tools if sandbox else []),
         tool(
             "search",
-            "Search one source. Returns titles, URLs and snippets. github_issues and "
-            "stackoverflow match ALL words: use 2-4 distinctive keywords, not a sentence. "
-            "github_issues also takes qualifiers (repo:owner/name, is:issue, is:closed, "
-            "label:bug). academic searches papers; web is a general search engine.",
+            "Search one source. Returns titles, URLs, snippets and signals "
+            "(lexical_relevance heuristic + matched_terms, source_type, seen_before, "
+            "already_fetched). Provider order is unchanged; signals are hints only. "
+            "github_issues and stackoverflow match ALL words: use 2-4 distinctive "
+            "keywords, not a sentence. github_issues also takes qualifiers "
+            "(repo:owner/name, is:issue, is:closed, label:bug). academic searches "
+            "papers; web is a general search engine.",
             {
                 "query": {"type": "string"},
                 "source": {"type": "string", "enum": list(SEARCH_SOURCES)},
@@ -460,6 +473,7 @@ def research(
     ]
     result: dict[str, Any] | None = None
     fetched: dict[str, dict[str, str]] = {}  # requested or final URL -> stored source
+    url_tracker = RunURLTracker()
 
     def run_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         nonlocal result
@@ -489,6 +503,7 @@ def research(
         try:
             if name == "web_fetch" and url in fetched:  # re-reading a stored page is local
                 record = fetched[url]
+                url_tracker.mark_web_fetched(url, record.get("url", ""))
             elif name == "read_file":  # the host reads the file; the model's word is not used
                 relative = str(args.get("path", "")).removeprefix("/work/")
                 path = (sandbox.workspace / relative).resolve()
@@ -513,16 +528,20 @@ def research(
                 return {"ok": True, **sandbox.run(command)}
             elif name == "search":
                 usage[kind] += 1
-                hits = search(str(args.get("query", "")), str(args.get("source") or "web"))
+                provider = str(args.get("source") or "web")
+                query = str(args.get("query", ""))
+                hits = search(query, provider)
                 hits = [h for h in hits if not is_blocked(h["url"], blocked)]
-                note = {} if hits else {"note": "no results; use fewer or different keywords"}
-                return {"ok": True, "results": hits, **note}
+                annotated = url_tracker.annotate_search(hits, query=query, provider=provider)
+                note = {} if annotated else {"note": "no results; use fewer or different keywords"}
+                return {"ok": True, "results": annotated, **note}
             else:
                 usage[kind] += 1
                 if is_blocked(url, blocked):
                     raise SourceError("this source is blocked for this run")
                 final_url, text = fetch(url, blocked)
                 record = fetched[url] = fetched[final_url] = store.add(final_url, text)
+                url_tracker.mark_web_fetched(url, final_url)
             raw = read_source(store.root, record["sha256"])
             lines = raw.splitlines()
             find = str(args.get("find") or "")

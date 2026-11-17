@@ -58,7 +58,7 @@ runs them:
 
 | Tool | What the host does | Citable |
 | --- | --- | --- |
-| `search(query, source)` | queries one source, returns titles, URLs, snippets | no |
+| `search(query, source)` | queries one source; returns titles, URLs, snippets plus `signals` (lexical heuristic, `matched_terms`, `source_type`, run-scoped `seen_before` / `already_fetched`); provider order unchanged | no |
 | `web_fetch(url, offset, find)` | reads the URL, stores text, returns numbered lines; empty `find` notes the miss; substantial miss may show exact extracted passages | yes |
 | `bash(command)` | runs the command in the sandbox | no |
 | `read_file(path, offset, find)` | reads a workspace file, stores the text (`find` as in `web_fetch`) | yes |
@@ -243,6 +243,11 @@ Frozen comparison briefs and the human R19 quality rubric live under `eval/`.
   a correctly quoted GitHub issue that was only loosely related to the question.
   A verbatim reject may include a `passages` window from the stored source so
   the model can copy the exact lines instead of paraphrasing again.
+- **Search `signals` are annotations, not a ranker.** `lexical_relevance` is a
+  simple overlap heuristic (with `matched_terms`), not a calibrated probability.
+  Embedding semantic scores are not implemented. `seen_before` /
+  `already_fetched` are run-scoped history flags for `web_fetch` URLs, not full
+  evidence-novelty detection. See `docs/requirements-changelog.md`.
 - **Sandbox provenance is self-reported.** The origin URL and commit in a source
   name come from git inside the container, which the model controls. The host
   does not clone again to confirm them.
@@ -298,6 +303,7 @@ fake sandbox. Default tests do not call a model or the network; the optional
 | File | Content |
 | --- | --- |
 | `src/search_agent/agent.py` | the loop, tool definitions, find note/extract, quote passages, `verify` |
+| `src/search_agent/signals.py` | search-hit lexical/source annotations and run-scoped URL history flags |
 | `src/search_agent/sources.py` | search sources, readers, interception check, source store |
 | `src/search_agent/browser.py` | lazy Playwright Chromium + Readability fallback for `web_fetch` |
 | `src/search_agent/sandbox.py` | the Docker container |
