@@ -36,6 +36,19 @@ def main() -> None:
     run.add_argument("--max-reads", type=int, default=15)
     run.add_argument("--sandbox", action="store_true", help="give the model a Docker sandbox")
     run.add_argument("--sandbox-image", default=DEFAULT_IMAGE)
+    run.add_argument(
+        "--campaign",
+        default=None,
+        help="campaign id for historical search_evidence (host-selected)",
+    )
+    run.add_argument(
+        "--campaigns-dir",
+        type=Path,
+        default=Path(os.environ["SEARCH_AGENT_CAMPAIGNS_DIR"])
+        if os.environ.get("SEARCH_AGENT_CAMPAIGNS_DIR")
+        else None,
+        help="directory for campaign catalog SQLite (default: ./campaigns)",
+    )
     check = commands.add_parser("verify", help="re-check a saved result against its sources")
     check.add_argument("out", type=Path)
     args = parser.parse_args()
@@ -63,6 +76,8 @@ def main() -> None:
             max_searches=args.max_searches,
             max_reads=args.max_reads,
             sandbox=sandbox,
+            campaign_id=args.campaign,
+            campaigns_dir=args.campaigns_dir,
         )
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

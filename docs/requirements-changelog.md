@@ -40,3 +40,17 @@ The authoritative SRS markdown lives in `../Search_Agent_Plan/` (outside this gi
 | **Run-scoped cache** | `CachingEmbedder` wraps the live encoder; batch-encodes only text misses; `research()` wraps injected embedders too. |
 | **Probe** | `eval/semantic_probe.py` + `eval/semantic_probe_queries.txt` write inspectable tables under `eval/out/` with real BGE-M3 when enabled. No ranking policy change. |
 | **Review** | `eval/README.md` human checklist: flag task-worthy low-rank/low-semantic hits vs high-semantic surveys. |
+
+## Slice C — Campaign evidence memory (R09 / NFR-05)
+
+Handoff vocabulary: **campaign** (not chat-session) is the only grouping above runs.
+Authoritative design: `Search_Agent_v2_Campaign_Memory_Handoff_2026-11-17.md`.
+
+| Stage | Status | Change |
+|---|---|---|
+| **C1** | Done | Unique `run_id`, `run.json` lifecycle/outcome manifest; refuse reuse of populated `out_dir` (not only `result.json`). Failed runs keep sources. |
+| **C2** | Done | SQLite `CampaignCatalog` under `./campaigns` (or `--campaigns-dir`): manual `attach_run`, hash-checked snapshot import with original `captured_at` + lineage; `web_fetch(refresh=true)` for freshness checks/new versions. `workspace:` origins excluded from auto index. |
+| **C3** | Done | LLM tool `search_evidence(query, top_k)` when `--campaign` / `campaign_id` is set; FTS5 lexical passages from prior campaign runs; register into active `SourceStore` before citation. |
+| **D1/D2** | Deferred | BGE-M3 chunk embeddings + FAISS hybrid behind the same `search_evidence` tool — after Slice C acceptance. |
+
+Outcome-agnostic reuse: catalog eligibility is integrity/provenance, not presence of `result.json`.

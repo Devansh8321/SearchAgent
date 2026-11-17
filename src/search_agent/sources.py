@@ -459,9 +459,11 @@ class SourceStore:
     def __init__(self, root: Path) -> None:
         self.root = root
         root.mkdir(parents=True, exist_ok=True)
-        self.records: dict[str, dict[str, str]] = {}  # source_id -> record
+        self.records: dict[str, dict[str, Any]] = {}  # source_id -> record
         self._by_occurrence: dict[str, str] = {}  # occurrence key -> source_id
+        self._by_import: dict[tuple[str, str], str] = {}  # (origin_run, origin_src) -> id
         self._next_id = 1
+        self._checked_at: dict[str, str] = {}  # source_id -> last_checked_at
 
     def add(
         self,
@@ -471,11 +473,14 @@ class SourceStore:
         requested_url: str | None = None,
         final_url: str | None = None,
         origin: str | None = None,
-    ) -> dict[str, str]:
+        fetched_at: str | None = None,
+        imported_from: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
         """Register extracted text under a source occurrence.
 
         Web fetches pass ``requested_url`` / ``final_url``. Sandbox files pass ``origin``
         (git ``remote@commit:path`` or ``workspace:…``) with ``kind="read_file"``.
+        Historical imports may pass ``fetched_at`` (original capture) and ``imported_from``.
         """
         if kind not in {"web_fetch", "read_file"}:
             raise ValueError(f"unknown source kind {kind!r}")
@@ -491,7 +496,7 @@ class SourceStore:
                 raise ValueError("web_fetch sources need requested_url or final_url")
             cite_url = final or requested
             occ_key = f"web_fetch\0{_normalize_origin_url(cite_url)}\0{sha256}"
-            record_base = {
+            record_base: dict[str, Any] = {
                 "kind": kind,
                 "requested_url": requested,
                 "final_url": final,
@@ -511,24 +516,89 @@ class SourceStore:
                 "sha256": sha256,
             }
 
-        if occ_key in self._by_occurrence:
+        if imported_from:
+            origin_run = str(imported_from.get("run_id") or "").strip()
+            origin_src = str(imported_from.get("source_id") or "").strip()
+            if not origin_run or not origin_src:
+                raise ValueError("imported_from needs run_id and source_id")
+            lineage_key = (origin_run, origin_src)
+            if lineage_key in self._by_import:
+                return self.records[self._by_import[lineage_key]]
+        else:
+            lineage_key = None
+
+        if occ_key in self._by_occurrence and lineage_key is None:
             return self.records[self._by_occurrence[occ_key]]
 
         source_id = f"src_{self._next_id:06d}"
         self._next_id += 1
-        record = {
+        capture = fetched_at or datetime.now(UTC).isoformat(timespec="seconds")
+        record: dict[str, Any] = {
             "source_id": source_id,
             **record_base,
-            "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
+            "fetched_at": capture,
         }
+        if imported_from and lineage_key is not None:
+            record["imported_from"] = {
+                "run_id": lineage_key[0],
+                "source_id": lineage_key[1],
+            }
+            record["imported_at"] = datetime.now(UTC).isoformat(timespec="seconds")
+            self._by_import[lineage_key] = source_id
         with (self.root / "index.jsonl").open("a") as index:
             index.write(json.dumps(record) + "\n")
         self.records[source_id] = record
         self._by_occurrence[occ_key] = source_id
         return record
 
-    def get(self, source_id: str) -> dict[str, str] | None:
+    def note_checked(self, source_id: str, checked_at: str | None = None) -> None:
+        """Record a freshness check without rewriting ``fetched_at`` / capture time."""
+        if source_id not in self.records:
+            raise KeyError(source_id)
+        stamp = checked_at or datetime.now(UTC).isoformat(timespec="seconds")
+        self._checked_at[source_id] = stamp
+        self.records[source_id]["last_checked_at"] = stamp
+        # Append a check event line (does not create a new source_id).
+        event = {
+            "event": "checked",
+            "source_id": source_id,
+            "checked_at": stamp,
+            "sha256": self.records[source_id]["sha256"],
+        }
+        with (self.root / "checks.jsonl").open("a") as handle:
+            handle.write(json.dumps(event) + "\n")
+
+    def get(self, source_id: str) -> dict[str, Any] | None:
         return self.records.get(source_id)
+
+    def import_snapshot(self, snapshot: dict[str, Any]) -> dict[str, Any]:
+        """Register a verified historical snapshot under a new active-run source_id."""
+        text = snapshot.get("text")
+        sha256 = str(snapshot.get("content_sha256") or snapshot.get("sha256") or "")
+        if not isinstance(text, str) or not text:
+            raise SourceError("snapshot text is missing")
+        if hashlib.sha256(text.encode()).hexdigest() != sha256:
+            raise SourceError("snapshot text does not match content_sha256")
+        kind = str(snapshot.get("kind") or "web_fetch")
+        origin_run = str(snapshot.get("run_id") or "")
+        origin_src = str(snapshot.get("source_id") or "")
+        imported_from = {"run_id": origin_run, "source_id": origin_src} if origin_run else None
+        if kind == "read_file":
+            return self.add(
+                text,
+                kind="read_file",
+                origin=str(snapshot.get("url") or snapshot.get("origin_url") or ""),
+                fetched_at=str(snapshot.get("captured_at") or snapshot.get("fetched_at") or ""),
+                imported_from=imported_from,
+            )
+        return self.add(
+            text,
+            kind="web_fetch",
+            requested_url=str(snapshot.get("requested_url") or snapshot.get("url") or ""),
+            final_url=str(snapshot.get("final_url") or snapshot.get("url") or ""),
+            fetched_at=str(snapshot.get("captured_at") or snapshot.get("fetched_at") or ""),
+            imported_from=imported_from,
+        )
 
 
 def read_source(root: Path, sha256: str) -> str:

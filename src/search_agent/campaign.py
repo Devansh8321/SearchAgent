@@ -1,0 +1,381 @@
+"""Campaign catalog: manual run grouping, snapshot lookup/import, FTS5 passages."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from .run_meta import load_run_manifest, utc_now
+from .sources import SourceError, SourceStore, read_source
+
+# workspace: origins are not auto-indexed as independent campaign evidence.
+_WORKSPACE_ORIGIN = re.compile(r"^workspace:", re.IGNORECASE)
+PASSAGE_LINES = 40
+PASSAGE_OVERLAP = 5
+
+
+def _connect(db_path: Path) -> sqlite3.Connection:
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path))
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    return conn
+
+
+def _init_schema(conn: sqlite3.Connection) -> None:
+    conn.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS campaigns (
+            campaign_id TEXT PRIMARY KEY,
+            created_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS runs (
+            run_id TEXT PRIMARY KEY,
+            out_dir TEXT NOT NULL,
+            purpose TEXT,
+            outcome TEXT,
+            started_at TEXT,
+            ended_at TEXT,
+            source_count INTEGER DEFAULT 0
+        );
+        CREATE TABLE IF NOT EXISTS campaign_runs (
+            campaign_id TEXT NOT NULL,
+            run_id TEXT NOT NULL,
+            attached_at TEXT NOT NULL,
+            PRIMARY KEY (campaign_id, run_id),
+            FOREIGN KEY (campaign_id) REFERENCES campaigns(campaign_id),
+            FOREIGN KEY (run_id) REFERENCES runs(run_id)
+        );
+        CREATE TABLE IF NOT EXISTS source_occurrences (
+            run_id TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            origin_url TEXT NOT NULL,
+            requested_url TEXT,
+            final_url TEXT,
+            content_sha256 TEXT NOT NULL,
+            captured_at TEXT NOT NULL,
+            text_path TEXT NOT NULL,
+            PRIMARY KEY (run_id, source_id),
+            FOREIGN KEY (run_id) REFERENCES runs(run_id)
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(
+            campaign_id,
+            run_id,
+            source_id,
+            content,
+            start_line UNINDEXED,
+            end_line UNINDEXED,
+            tokenize = 'porter unicode61'
+        );
+        """
+    )
+    conn.commit()
+
+
+class CampaignCatalog:
+    """SQLite registry of campaigns, run membership, and lexical passages."""
+
+    def __init__(self, root: Path) -> None:
+        self.root = Path(root)
+        self.db_path = self.root / "catalog.sqlite"
+        self._conn = _connect(self.db_path)
+        _init_schema(self._conn)
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self) -> CampaignCatalog:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    def create_campaign(self, campaign_id: str) -> None:
+        cid = campaign_id.strip()
+        if not cid:
+            raise ValueError("campaign_id is required")
+        self._conn.execute(
+            "INSERT OR IGNORE INTO campaigns(campaign_id, created_at) VALUES (?, ?)",
+            (cid, utc_now()),
+        )
+        self._conn.commit()
+
+    def register_run(
+        self,
+        *,
+        run_id: str,
+        out_dir: Path,
+        purpose: str | None = None,
+        outcome: str | None = None,
+        started_at: str | None = None,
+        ended_at: str | None = None,
+        source_count: int = 0,
+    ) -> None:
+        self._conn.execute(
+            """
+            INSERT INTO runs(run_id, out_dir, purpose, outcome, started_at, ended_at, source_count)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(run_id) DO UPDATE SET
+              out_dir=excluded.out_dir,
+              purpose=excluded.purpose,
+              outcome=excluded.outcome,
+              started_at=excluded.started_at,
+              ended_at=excluded.ended_at,
+              source_count=excluded.source_count
+            """,
+            (
+                run_id,
+                str(Path(out_dir).resolve()),
+                purpose,
+                outcome,
+                started_at,
+                ended_at,
+                source_count,
+            ),
+        )
+        self._conn.commit()
+
+    def attach_run(self, campaign_id: str, run_id: str) -> None:
+        """Attach a finished run and index its eligible sources into this campaign."""
+        self.create_campaign(campaign_id)
+        row = self._conn.execute(
+            "SELECT out_dir FROM runs WHERE run_id = ?", (run_id,)
+        ).fetchone()
+        if row is None:
+            raise SourceError(f"unknown run_id {run_id!r}; register_run first")
+        self._conn.execute(
+            """
+            INSERT OR IGNORE INTO campaign_runs(campaign_id, run_id, attached_at)
+            VALUES (?, ?, ?)
+            """,
+            (campaign_id, run_id, utc_now()),
+        )
+        self._conn.commit()
+        self._index_run_sources(campaign_id, run_id, Path(row["out_dir"]))
+
+    def _eligible(self, record: dict[str, Any]) -> bool:
+        kind = record.get("kind")
+        url = str(record.get("url") or "")
+        if kind == "read_file" and _WORKSPACE_ORIGIN.match(url):
+            return False
+        return kind in {"web_fetch", "read_file"}
+
+    def _index_run_sources(self, campaign_id: str, run_id: str, out_dir: Path) -> None:
+        index_path = out_dir / "sources" / "index.jsonl"
+        if not index_path.is_file():
+            return
+        # Drop previous FTS rows for this campaign+run so re-attach is idempotent.
+        self._conn.execute(
+            "DELETE FROM passages WHERE campaign_id = ? AND run_id = ?",
+            (campaign_id, run_id),
+        )
+        for line in index_path.read_text().splitlines():
+            if not line.strip():
+                continue
+            record = json.loads(line)
+            if not self._eligible(record):
+                continue
+            source_id = record["source_id"]
+            sha = record["sha256"]
+            text_path = out_dir / "sources" / f"{sha}.txt"
+            try:
+                text = read_source(out_dir / "sources", sha)
+            except (OSError, SourceError):
+                continue
+            captured = str(record.get("fetched_at") or "")
+            self._conn.execute(
+                """
+                INSERT INTO source_occurrences(
+                  run_id, source_id, kind, origin_url, requested_url, final_url,
+                  content_sha256, captured_at, text_path
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(run_id, source_id) DO UPDATE SET
+                  kind=excluded.kind,
+                  origin_url=excluded.origin_url,
+                  requested_url=excluded.requested_url,
+                  final_url=excluded.final_url,
+                  content_sha256=excluded.content_sha256,
+                  captured_at=excluded.captured_at,
+                  text_path=excluded.text_path
+                """,
+                (
+                    run_id,
+                    source_id,
+                    record.get("kind") or "web_fetch",
+                    record.get("url") or "",
+                    record.get("requested_url") or "",
+                    record.get("final_url") or "",
+                    sha,
+                    captured,
+                    str(text_path.resolve()),
+                ),
+            )
+            self._index_passages(campaign_id, run_id, source_id, text)
+        self._conn.commit()
+
+    def _index_passages(
+        self, campaign_id: str, run_id: str, source_id: str, text: str
+    ) -> None:
+        lines = text.splitlines() or [text]
+        step = max(1, PASSAGE_LINES - PASSAGE_OVERLAP)
+        start = 0
+        while start < len(lines):
+            end = min(len(lines), start + PASSAGE_LINES)
+            chunk = "\n".join(lines[start:end])
+            self._conn.execute(
+                """
+                INSERT INTO passages(campaign_id, run_id, source_id, content, start_line, end_line)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (campaign_id, run_id, source_id, chunk, start + 1, end),
+            )
+            if end >= len(lines):
+                break
+            start += step
+
+    def get_snapshot(
+        self, campaign_id: str, run_id: str, source_id: str
+    ) -> dict[str, Any]:
+        """Load a hash-verified snapshot scoped to the campaign."""
+        membership = self._conn.execute(
+            """
+            SELECT 1 FROM campaign_runs
+            WHERE campaign_id = ? AND run_id = ?
+            """,
+            (campaign_id, run_id),
+        ).fetchone()
+        if membership is None:
+            raise SourceError(
+                f"run {run_id!r} is not attached to campaign {campaign_id!r}"
+            )
+        row = self._conn.execute(
+            """
+            SELECT * FROM source_occurrences
+            WHERE run_id = ? AND source_id = ?
+            """,
+            (run_id, source_id),
+        ).fetchone()
+        if row is None:
+            raise SourceError(f"unknown snapshot {(run_id, source_id)!r}")
+        text_path = Path(row["text_path"])
+        data = text_path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != row["content_sha256"]:
+            raise SourceError("stored source does not match content_sha256")
+        return {
+            "run_id": run_id,
+            "source_id": source_id,
+            "kind": row["kind"],
+            "url": row["origin_url"],
+            "requested_url": row["requested_url"],
+            "final_url": row["final_url"],
+            "content_sha256": row["content_sha256"],
+            "captured_at": row["captured_at"],
+            "text": data.decode(),
+        }
+
+    def import_snapshot(
+        self,
+        campaign_id: str,
+        run_id: str,
+        source_id: str,
+        active_store: SourceStore,
+    ) -> dict[str, Any]:
+        snap = self.get_snapshot(campaign_id, run_id, source_id)
+        return active_store.import_snapshot(snap)
+
+    def search_passages(
+        self,
+        campaign_id: str,
+        query: str,
+        *,
+        top_k: int = 5,
+        exclude_run_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """Lexical FTS5 search over prior-run passages in the campaign."""
+        q = (query or "").strip()
+        if not q:
+            return []
+        # Simple FTS query: quote tokens join with AND for distinctive terms.
+        tokens = re.findall(r"[A-Za-z0-9_./+-]+", q)
+        if not tokens:
+            return []
+        fts_query = " ".join(f'"{t}"' for t in tokens[:12])
+        params: list[Any] = [campaign_id, fts_query]
+        sql = """
+            SELECT passages.run_id AS run_id,
+                   passages.source_id AS source_id,
+                   passages.content AS content,
+                   passages.start_line AS start_line,
+                   passages.end_line AS end_line,
+                   o.origin_url AS origin_url,
+                   o.captured_at AS captured_at,
+                   o.content_sha256 AS content_sha256,
+                   o.kind AS kind,
+                   o.requested_url AS requested_url,
+                   o.final_url AS final_url,
+                   o.text_path AS text_path
+            FROM passages
+            JOIN source_occurrences o
+              ON o.run_id = passages.run_id AND o.source_id = passages.source_id
+            WHERE passages.campaign_id = ? AND passages MATCH ?
+        """
+        if exclude_run_id:
+            sql += " AND passages.run_id != ?"
+            params.append(exclude_run_id)
+        sql += " LIMIT ?"
+        params.append(max(1, top_k))
+        try:
+            rows = self._conn.execute(sql, params).fetchall()
+        except sqlite3.OperationalError:
+            return []
+        results = []
+        seen: set[tuple[str, str]] = set()
+        for row in rows:
+            key = (row["run_id"], row["source_id"])
+            if key in seen:
+                continue
+            seen.add(key)
+            results.append(
+                {
+                    "original_run_id": row["run_id"],
+                    "original_source_id": row["source_id"],
+                    "content": row["content"],
+                    "start_line": row["start_line"],
+                    "end_line": row["end_line"],
+                    "url": row["origin_url"],
+                    "captured_at": row["captured_at"],
+                    "content_sha256": row["content_sha256"],
+                    "kind": row["kind"],
+                    "requested_url": row["requested_url"],
+                    "final_url": row["final_url"],
+                    "text_path": row["text_path"],
+                }
+            )
+        return results
+
+    def sync_run_from_out_dir(self, out_dir: Path) -> str | None:
+        """Upsert run row from ``run.json`` if present; return run_id."""
+        meta = load_run_manifest(out_dir)
+        if not meta or not meta.get("run_id"):
+            return None
+        self.register_run(
+            run_id=str(meta["run_id"]),
+            out_dir=out_dir,
+            purpose=meta.get("purpose"),
+            outcome=meta.get("outcome"),
+            started_at=meta.get("started_at"),
+            ended_at=meta.get("ended_at"),
+            source_count=int(meta.get("source_count") or 0),
+        )
+        return str(meta["run_id"])
+
+
+def numbered_passage(text: str, start_line: int = 1) -> str:
+    """Format text with absolute line numbers for tool responses."""
+    lines = text.splitlines() or [text]
+    return "\n".join(f"{start_line + i}| {line}" for i, line in enumerate(lines))
