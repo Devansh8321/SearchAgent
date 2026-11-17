@@ -598,3 +598,70 @@ def test_can_fetch_earlier_lower_ranked_url_without_research(tmp_path):
     )
     assert result["evidence"][0]["url"] == ISSUE
     assert tool_outputs(tmp_path)[0]["results"][1]["url"] == ISSUE
+
+
+def test_identical_pages_at_two_urls_keep_distinct_source_ids(tmp_path):
+    shared = "Shared mirror body long enough to quote here.\n"
+    url_a = "https://example.org/mirror-a"
+    url_b = "https://example.org/mirror-b"
+
+    def fetch(url, blocked):
+        return url, shared
+
+    quote = "Shared mirror body long enough"
+
+    def submit_from(which: str):
+        def step(messages):
+            fetched = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+            source_id = next(
+                f["source_id"] for f in fetched if f.get("url") == which and "source_id" in f
+            )
+            return "submit", {
+                "answer": "mirrored",
+                "evidence": [
+                    {"claim": "mirror", "source_id": source_id, "quote": quote},
+                ],
+            }
+
+        return step
+
+    result = run(
+        tmp_path,
+        [
+            ("web_fetch", {"url": url_a}),
+            ("web_fetch", {"url": url_b}),
+            submit_from(url_b),
+        ],
+        fetch=fetch,
+    )
+    fetches = [o for o in tool_outputs(tmp_path) if o.get("source_id")]
+    assert fetches[0]["source_id"] != fetches[1]["source_id"]
+    assert fetches[0]["url"] == url_a and fetches[1]["url"] == url_b
+    assert result["evidence"][0]["url"] == url_b
+    assert result["evidence"][0]["source_id"] == fetches[1]["source_id"]
+    assert fetches[0]["source_id"].startswith("src_")
+
+
+def test_direct_web_fetch_then_search_sets_fetched_not_seen(tmp_path):
+    url = "https://example.org/only-fetched"
+
+    def search(query, source):
+        return [{"title": "hit", "url": url, "snippet": "body"}]
+
+    def fetch(u, blocked):
+        return u, "Fetched before any search listing this URL.\n"
+
+    with pytest.raises(ResearchError):
+        run(
+            tmp_path,
+            [
+                ("web_fetch", {"url": url}),
+                ("search", {"query": "only-fetched", "source": "web"}),
+            ],
+            search=search,
+            fetch=fetch,
+            max_turns=2,
+        )
+    signals = tool_outputs(tmp_path)[1]["results"][0]["signals"]
+    assert signals["already_fetched"] is True
+    assert signals["seen_before"] is False

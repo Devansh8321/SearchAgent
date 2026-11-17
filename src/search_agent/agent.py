@@ -517,7 +517,8 @@ def research(
                     raise SourceError("the file is not UTF-8 text") from exc
                 named = sandbox.run(GIT_NAME.format(p=shlex.quote(relative)))
                 in_git = named["exit_code"] == 0 and GIT_NAMED.fullmatch(named["output"])
-                record = store.add(named["output"] if in_git else f"workspace:{relative}", text)
+                origin = named["output"] if in_git else f"workspace:{relative}"
+                record = store.add(text, kind="read_file", origin=origin)
             elif usage[kind] >= limits[kind]:
                 raise SourceError(f"no {kind} left in this run; work with what you have")
             elif name == "bash":
@@ -540,7 +541,10 @@ def research(
                 if is_blocked(url, blocked):
                     raise SourceError("this source is blocked for this run")
                 final_url, text = fetch(url, blocked)
-                record = fetched[url] = fetched[final_url] = store.add(final_url, text)
+                record = store.add(
+                    text, kind="web_fetch", requested_url=url, final_url=final_url
+                )
+                fetched[url] = fetched[final_url] = record
                 url_tracker.mark_web_fetched(url, final_url)
             raw = read_source(store.root, record["sha256"])
             lines = raw.splitlines()

@@ -219,9 +219,12 @@ class RunURLTracker:
         return annotated
 
     def mark_web_fetched(self, *urls: str) -> None:
-        """Record URLs successfully acquired via web_fetch (requested and/or final)."""
+        """Record URLs successfully acquired via web_fetch (requested and/or final).
+
+        Does not update ``_seen``: ``seen_before`` means an earlier *search* call,
+        not a direct fetch (R13).
+        """
         for url in urls:
             key = normalize_url(url)
             if key:
                 self._web_fetched.add(key)
-                self._seen.add(key)

@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+import hashlib
+
 import pytest
 
 from search_agent import sources
-from search_agent.sources import SourceError, fetch_text, reject_interception, search
+from search_agent.sources import (
+    SourceError,
+    SourceStore,
+    fetch_text,
+    read_source,
+    reject_interception,
+    search,
+)
 
 ISSUE = {
     "title": "WAL checksum mismatch after crash",
@@ -223,3 +232,91 @@ def test_proxy_and_bot_wall_pages_are_refused(url, body):
 def test_a_real_page_that_discusses_access_denied_is_not_refused():
     body = b"<html><head><title>Fixing 403 errors</title></head><body>Access Denied</body></html>"
     reject_interception("https://example.org/docs/proxycontrolwarn/", body)
+
+
+def test_identical_content_from_different_urls_keeps_distinct_origins(tmp_path):
+    store = SourceStore(tmp_path)
+    text = "Same extracted body for two origins.\n"
+    a = store.add(
+        text,
+        kind="web_fetch",
+        requested_url="https://example.org/a",
+        final_url="https://example.org/a",
+    )
+    b = store.add(
+        text,
+        kind="web_fetch",
+        requested_url="https://example.org/b",
+        final_url="https://example.org/b",
+    )
+    assert a["source_id"] != b["source_id"]
+    assert a["source_id"].startswith("src_") and b["source_id"].startswith("src_")
+    assert a["sha256"] == b["sha256"] == hashlib.sha256(text.encode()).hexdigest()
+    assert a["url"] == "https://example.org/a"
+    assert b["url"] == "https://example.org/b"
+    assert (tmp_path / f"{a['sha256']}.txt").read_text() == text
+    lines = (tmp_path / "index.jsonl").read_text().splitlines()
+    assert len(lines) == 2
+
+
+def test_same_url_and_content_returns_existing_occurrence(tmp_path):
+    store = SourceStore(tmp_path)
+    text = "Stable page.\n"
+    first = store.add(
+        text,
+        kind="web_fetch",
+        requested_url="https://example.org/p",
+        final_url="https://example.org/p",
+    )
+    again = store.add(
+        text,
+        kind="web_fetch",
+        requested_url="https://example.org/p",
+        final_url="https://example.org/p",
+    )
+    assert again["source_id"] == first["source_id"]
+    assert len(store.records) == 1
+
+
+def test_redirect_fields_are_preserved_on_one_occurrence(tmp_path):
+    store = SourceStore(tmp_path)
+    record = store.add(
+        "Redirected article.\n",
+        kind="web_fetch",
+        requested_url="https://example.org/old",
+        final_url="https://example.org/new",
+    )
+    assert record["requested_url"] == "https://example.org/old"
+    assert record["final_url"] == "https://example.org/new"
+    assert record["url"] == "https://example.org/new"
+    assert store.get(record["source_id"]) is record
+
+
+def test_read_file_and_web_with_same_bytes_are_distinct(tmp_path):
+    store = SourceStore(tmp_path)
+    text = "identical bytes\n"
+    web = store.add(
+        text,
+        kind="web_fetch",
+        requested_url="https://example.org/doc",
+        final_url="https://example.org/doc",
+    )
+    local = store.add(text, kind="read_file", origin="workspace:doc.txt")
+    assert web["source_id"] != local["source_id"]
+    assert web["kind"] == "web_fetch" and local["kind"] == "read_file"
+    assert local["url"] == "workspace:doc.txt"
+    assert web["sha256"] == local["sha256"]
+
+
+def test_tampered_source_file_fails_read_source(tmp_path):
+    store = SourceStore(tmp_path)
+    record = store.add(
+        "trusted text for hashing\n",
+        kind="web_fetch",
+        requested_url="https://example.org/t",
+        final_url="https://example.org/t",
+    )
+    path = tmp_path / f"{record['sha256']}.txt"
+    path.write_text("tampered content that no longer matches\n")
+    with pytest.raises(SourceError, match="does not match its SHA-256"):
+        read_source(tmp_path, record["sha256"])

@@ -123,3 +123,24 @@ def test_provider_order_preserved():
     assert [h["url"] for h in out] == [h["url"] for h in hits]
     assert out[1]["signals"]["source_type"] == "github_issue"
     assert out[1]["signals"]["lexical_relevance"] >= out[0]["signals"]["lexical_relevance"]
+
+
+def test_direct_fetch_does_not_set_seen_before():
+    """seen_before means earlier search, not web_fetch alone (R13)."""
+    tracker = RunURLTracker()
+    url = "https://example.org/direct"
+    tracker.mark_web_fetched(url)
+    first_search = tracker.annotate_search(
+        [{"title": "d", "url": url, "snippet": "s"}],
+        query="direct",
+        provider="web",
+    )
+    assert first_search[0]["signals"]["seen_before"] is False
+    assert first_search[0]["signals"]["already_fetched"] is True
+    second = tracker.annotate_search(
+        [{"title": "d", "url": url, "snippet": "s"}],
+        query="direct",
+        provider="web",
+    )
+    assert second[0]["signals"]["seen_before"] is True
+    assert second[0]["signals"]["already_fetched"] is True

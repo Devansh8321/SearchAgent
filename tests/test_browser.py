@@ -39,7 +39,9 @@ def test_empty_html_invokes_scrape_and_stores_text(tmp_path, monkeypatch):
     url, text = fetch_text("https://example.org/p", scrape=scrape)
     assert calls == [("https://example.org/p", ())]
     assert text == "Recovered article from Chromium."
-    record = SourceStore(tmp_path).add(url, text)
+    record = SourceStore(tmp_path).add(
+        text, kind="web_fetch", requested_url="https://example.org/p", final_url=url
+    )
     assert "Recovered article" in (tmp_path / f"{record['sha256']}.txt").read_text()
 
 
@@ -113,7 +115,7 @@ def test_scrape_interception_raises_and_does_not_store(tmp_path, monkeypatch):
     store = SourceStore(tmp_path)
     with pytest.raises(SourceError, match="static and browser fetch both failed"):
         url, text = fetch_text("https://example.org/wall", scrape=scrape)
-        store.add(url, text)
+        store.add(text, kind="web_fetch", requested_url=url, final_url=url)
     assert list(tmp_path.glob("*.txt")) == []
 
 

@@ -17,3 +17,11 @@ The authoritative SRS markdown lives in `../Search_Agent_Plan/` (outside this gi
 
 - `seen_before`: discovered in an **earlier search call** this `research()` run; annotate whole batch against a **pre-batch snapshot**.
 - `already_fetched`: successful **`web_fetch`** acquisition this run (including cache re-read). **`read_file` does not set it.**
+- Direct `web_fetch` must **not** add the URL to the seen-search set (`mark_web_fetched` updates only `_web_fetched`).
+
+## Slice 1 — Source provenance (R05 / NFR-04) + R13 correction
+
+| ID | Status | Change |
+|---|---|---|
+| **R05 / NFR-04** | Improved | `SourceStore` separates content SHA-256 files from per-origin occurrence records (`src_NNNNNN`). Distinct URLs with identical text keep distinct `source_id` / citation `url` values while sharing one `.txt` snapshot. Records store `kind`, `requested_url`, `final_url`. |
+| **R13** | Edge case fixed | `mark_web_fetched` no longer marks URLs as search-seen. |

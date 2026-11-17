@@ -159,8 +159,8 @@ Container limits: your user ID, all capabilities dropped, 4 GB of memory,
 | File | Content |
 | --- | --- |
 | `result.json` | `task`, `answer`, `evidence`, `model`, `usage`; written only on success |
-| `sources/<sha256>.txt` | text of each stored source |
-| `sources/index.jsonl` | one line per source: `source_id`, `url`, `sha256`, `fetched_at` |
+| `sources/<sha256>.txt` | content-addressed extracted text (shared when two origins match byte-for-byte) |
+| `sources/index.jsonl` | one line per **occurrence**: `source_id` (`src_NNNNNN`), `kind`, `requested_url`, `final_url`, citation `url`, `sha256`, `fetched_at` |
 | `transcript.json` | every model message and tool result; written even when the run fails |
 | `workspace/` | with a sandbox: everything the model downloaded or built |
 
@@ -170,14 +170,16 @@ An evidence item in `result.json`:
 {
   "claim": "The fix returns a generic metavar when show_choices is false.",
   "quote": "if param.param_type_name == \"option\" and not param.show_choices:",
-  "source_id": "5f0c1d2e9a7b",
+  "source_id": "src_000001",
   "url": "https://github.com/pallets/click.git@1a4d8c1bb1e8f8e214ede7223bd2c05dc2ce006a:src/click/types.py",
   "sha256": "5f0c1d2e9a7b..."
 }
 ```
 
-`verify` recomputes each source file's hash and repeats the quote check. It
-needs only the run directory.
+`source_id` identifies a source occurrence (origin), not the content hash.
+Identical text at two URLs yields two IDs that share one `.txt` file. `verify`
+recomputes each source file's hash and repeats the quote check. It needs only
+the run directory.
 
 ## Python API
 
@@ -279,7 +281,7 @@ This package is modelled on the research agent of TerminalHorizon
 | TerminalHorizon | Here |
 | --- | --- |
 | research tools run by the host, outside the agent sandbox | the same, as chat-completions tool calls |
-| `DocumentCache` and host-issued citation IDs | `SourceStore`; `source_id` is the first 12 hex digits of the SHA-256 |
+| `DocumentCache` and host-issued citation IDs | `SourceStore`; `source_id` is a per-origin `src_NNNNNN`; content is SHA-256–addressed |
 | `evidence_validation`: normalised verbatim quote, 16 characters minimum | `check_evidence`, the same rule |
 | search gateway: several providers, a scraper pool, rate governor | one function per source, official APIs first |
 | company-proxy page detection | `reject_interception`, with the same signature plus common bot walls |

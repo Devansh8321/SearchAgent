@@ -21,7 +21,7 @@ from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit, urlunsplit
 
 import httpx
 
@@ -391,31 +391,115 @@ def fetch_text(
         raise SourceError(f"{detail}; static and browser fetch both failed") from exc
 
 
+def _normalize_origin_url(url: str) -> str:
+    """Conservative URL key for occurrence identity (scheme/host/path; drop fragment)."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    parts = urlsplit(raw)
+    scheme = (parts.scheme or "https").lower()
+    host = (parts.hostname or "").lower()
+    if not host and "://" not in raw:
+        return raw.rstrip("/")
+    port = parts.port
+    netloc = host
+    if port and not ((scheme == "http" and port == 80) or (scheme == "https" and port == 443)):
+        netloc = f"{host}:{port}"
+    path = parts.path or "/"
+    if path != "/" and path.endswith("/"):
+        path = path.rstrip("/")
+    query = parts.query
+    if query:
+        kept = []
+        for pair in query.split("&"):
+            key = pair.split("=", 1)[0].lower()
+            if key in {"utm_source", "utm_medium", "utm_campaign", "utm_content", "utm_term", "ref"}:
+                continue
+            kept.append(pair)
+        query = "&".join(kept)
+    return urlunsplit((scheme, netloc, path, query, ""))
+
+
 class SourceStore:
-    """Append-only store: one text file per distinct page content, named by its SHA-256."""
+    """Append-only store: content-addressed text files plus per-origin occurrence records.
+
+    Identical bytes from different URLs share one ``<sha256>.txt`` file but get distinct
+    ``source_id`` values so citation provenance stays correct (R05 / NFR-04).
+    """
 
     def __init__(self, root: Path) -> None:
         self.root = root
         root.mkdir(parents=True, exist_ok=True)
-        self.records: dict[str, dict[str, str]] = {}
+        self.records: dict[str, dict[str, str]] = {}  # source_id -> record
+        self._by_occurrence: dict[str, str] = {}  # occurrence key -> source_id
+        self._next_id = 1
 
-    def add(self, url: str, text: str) -> dict[str, str]:
+    def add(
+        self,
+        text: str,
+        *,
+        kind: str = "web_fetch",
+        requested_url: str | None = None,
+        final_url: str | None = None,
+        origin: str | None = None,
+    ) -> dict[str, str]:
+        """Register extracted text under a source occurrence.
+
+        Web fetches pass ``requested_url`` / ``final_url``. Sandbox files pass ``origin``
+        (git ``remote@commit:path`` or ``workspace:…``) with ``kind="read_file"``.
+        """
+        if kind not in {"web_fetch", "read_file"}:
+            raise ValueError(f"unknown source kind {kind!r}")
         sha256 = hashlib.sha256(text.encode()).hexdigest()
-        if sha256 not in self.records:
-            (self.root / f"{sha256}.txt").write_bytes(text.encode())
-            record = {
-                "source_id": sha256[:12],
-                "url": url,
+        path = self.root / f"{sha256}.txt"
+        if not path.exists():
+            path.write_bytes(text.encode())
+
+        if kind == "web_fetch":
+            requested = (requested_url or final_url or "").strip()
+            final = (final_url or requested_url or "").strip()
+            if not final and not requested:
+                raise ValueError("web_fetch sources need requested_url or final_url")
+            cite_url = final or requested
+            occ_key = f"web_fetch\0{_normalize_origin_url(cite_url)}\0{sha256}"
+            record_base = {
+                "kind": kind,
+                "requested_url": requested,
+                "final_url": final,
+                "url": cite_url,
                 "sha256": sha256,
-                "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
             }
-            with (self.root / "index.jsonl").open("a") as index:
-                index.write(json.dumps(record) + "\n")
-            self.records[sha256] = record
-        return self.records[sha256]
+        else:
+            label = (origin or "").strip()
+            if not label:
+                raise ValueError("read_file sources need origin")
+            occ_key = f"read_file\0{label}\0{sha256}"
+            record_base = {
+                "kind": kind,
+                "requested_url": "",
+                "final_url": "",
+                "url": label,
+                "sha256": sha256,
+            }
+
+        if occ_key in self._by_occurrence:
+            return self.records[self._by_occurrence[occ_key]]
+
+        source_id = f"src_{self._next_id:06d}"
+        self._next_id += 1
+        record = {
+            "source_id": source_id,
+            **record_base,
+            "fetched_at": datetime.now(UTC).isoformat(timespec="seconds"),
+        }
+        with (self.root / "index.jsonl").open("a") as index:
+            index.write(json.dumps(record) + "\n")
+        self.records[source_id] = record
+        self._by_occurrence[occ_key] = source_id
+        return record
 
     def get(self, source_id: str) -> dict[str, str] | None:
-        return next((r for r in self.records.values() if r["source_id"] == source_id), None)
+        return self.records.get(source_id)
 
 
 def read_source(root: Path, sha256: str) -> str:
