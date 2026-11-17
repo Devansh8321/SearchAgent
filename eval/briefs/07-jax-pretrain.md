@@ -1,0 +1,1 @@
+Find a concrete, evidence-backed challenge in JAX/Flax LLM pretraining or GPU training speed runs (throughput, checkpointing, numerical stability, data pipeline). Prefer issues, papers, or official docs that state measurable failure modes.

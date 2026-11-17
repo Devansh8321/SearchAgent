@@ -1,0 +1,1 @@
+Find a concrete Python asyncio failure or design pitfall around task cancellation, SIGINT handling, or resource teardown in a bounded-concurrency job supervisor. Prefer reported bugs or documented edge cases over general tutorials.

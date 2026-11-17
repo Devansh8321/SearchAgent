@@ -1,0 +1,1 @@
+Research a concrete computer-vision or sports-video measurement problem (e.g. detecting takeoff/landing frames, calibrating distance from video, honest failure when the event is incomplete). Prefer methods papers or open tooling docs over generic “analyze video” guides.

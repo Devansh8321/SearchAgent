@@ -1,0 +1,1 @@
+Research a concrete technical challenge in Golden Gate / BsaI molecular cloning or primer design (overhang collisions, Tm constraints, assembly diagnostics). Prefer protocols, tool docs, or reported lab/automation failure modes.

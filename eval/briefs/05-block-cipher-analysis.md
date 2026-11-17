@@ -1,0 +1,1 @@
+Find a concrete cryptanalysis or implementation challenge for a lightweight block cipher (e.g. FEAL-like linear or differential attacks, known-plaintext recovery tooling). Prefer papers or reference implementations with clear attack goals.

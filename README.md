@@ -29,6 +29,10 @@ cd searxng && docker compose up -d && cd ..
     displayed wrongly. Check out the buggy commit and show the wrong behaviour." \
     --out runs/click --model gpt-5.4 --sandbox
 
+# Task-seed research: fixed mission + schemas/seed.json (domain + problem)
+.venv/bin/search-agent run "$(cat eval/briefs/03-distributed-nccl.md)" \
+    --purpose task_seed --out runs/seed-nccl --model gpt-5.4
+
 # Re-check a finished run: file hashes and every quote
 .venv/bin/search-agent verify runs/click
 ```
@@ -39,7 +43,8 @@ cd searxng && docker compose up -d && cd ..
 | --- | --- | --- |
 | `--out DIR` | required | run directory; a directory that holds a result is never overwritten |
 | `--model NAME` | `$SEARCH_AGENT_MODEL` | chat-completions model with tool calling |
-| `--answer-schema FILE` | a string | JSON Schema the answer must match |
+| `--purpose task_seed` | off | seed mission; loads `schemas/seed.json` unless `--answer-schema` is set |
+| `--answer-schema FILE` | a string (or seed schema when `--purpose task_seed`) | JSON Schema the answer must match |
 | `--block TEXT` | none | URL substring to exclude; repeatable |
 | `--max-searches N` | 10 | search budget |
 | `--max-reads N` | 15 | network read budget; re-reading a stored source is free |
@@ -210,12 +215,13 @@ that were run live during development:
 | Rule provenance | `web` | the rule, and the passage of the standard or official documentation that states it |
 | Task-family discovery | `web` | formats that have a public specification and an independent validator tool, with both passages |
 
-A seed for a later terminal task is the same mechanism. The answer is a domain
-and a problem description; the cited passages stay in `evidence`. The agent
-picks the source: GitHub issues and Stack Overflow for a bug, academic search
-for a method or measurement, the web for a standard. Pass the topic in the
-task text and the schema in `--answer-schema schemas/seed.json`. Do not ask
+A seed for a later terminal task uses `--purpose task_seed` (or
+`research(..., purpose="task_seed")`). That installs a trusted seed mission,
+labels the user text as a research brief, and loads `schemas/seed.json`
+(`domain` + `problem`) unless you pass another `--answer-schema`. Plain `run`
+without `--purpose` stays general research with a string answer. Do not ask
 the agent to write the instruction, the container, the tests, or a solution.
+Frozen comparison briefs and the human R19 quality rubric live under `eval/`.
 
 ## Extend
 

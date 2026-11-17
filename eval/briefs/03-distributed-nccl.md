@@ -1,0 +1,1 @@
+Find a reproducible distributed LLM or PyTorch training failure involving NCCL, ProcessGroup hangs, or watchdog timeouts. Prefer GitHub issues with symptoms and configuration clues over high-level survey posts.

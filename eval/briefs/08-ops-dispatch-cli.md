@@ -1,0 +1,1 @@
+Research a concrete operations or logistics software challenge suitable for a stateful CLI (shift planning, driver-hours constraints, dangerous-goods rules, or audit trails). Prefer regulations or production incident write-ups that imply verifiable requirements.

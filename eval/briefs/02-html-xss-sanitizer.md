@@ -1,0 +1,1 @@
+Research HTML/JS sanitization failures or policy gaps that allow script execution after filtering. Prefer public CVE write-ups, security advisories, or well-documented bypass techniques with observable browser behavior.
