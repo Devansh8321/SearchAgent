@@ -1,17 +1,27 @@
-# Overlay for search-agent. JSON format is required; keep a short engine list for latency.
+# Overlay for search-agent. JSON format is required.
 # SEARXNG_SECRET in searxng/.env overwrites server.secret_key when the image starts.
+#
+# Engines: general-web backends (ddgs was a single DDG scrape — this is the
+# metasearch equivalent). Skip startpage/mojeek: they use Proof-of-Work CAPTCHAs.
+# Engines marked disabled/inactive upstream need an explicit engines: entry below.
+# Google scrapes results pages and often CAPTCHA/blocks residential IPs — keep as
+# a fallback alongside Bing/Brave, not a sole dependency.
 
 use_default_settings:
   engines:
     keep_only:
       - duckduckgo
       - brave
+      - bing
+      - qwant
+      - google
 
 server:
   # Placeholder only. Set SEARXNG_SECRET in searxng/.env (see .env.example).
   secret_key: "change-me-set-SEARXNG_SECRET-in-dotenv"
   # Private loopback only (compose binds 127.0.0.1). Limiter/botdetection expects
   # proxy headers and 429s the agent; leave it off for this local stack.
+  # Outbound Brave/DDG pacing is done in search-agent (SEARXNG_MIN_INTERVAL_SEC).
   limiter: false
   image_proxy: false
 
@@ -20,6 +30,18 @@ search:
   formats:
     - html
     - json
+  # Soften upstream 429 bans for local bursts. CAPTCHA still backs off longer.
+  suspended_times:
+    SearxEngineTooManyRequests: 60
+    SearxEngineCaptcha: 600
+
+engines:
+  - name: bing
+    disabled: false
+  - name: qwant
+    disabled: false
+  - name: google
+    disabled: false
 
 valkey:
   url: valkey://valkey:6379/0

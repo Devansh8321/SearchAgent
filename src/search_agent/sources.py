@@ -17,6 +17,8 @@ import json
 import os
 import re
 import socket
+import threading
+import time
 from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -148,6 +150,32 @@ def _stack_params(**params: Any) -> dict[str, Any]:
     return {"site": "stackoverflow", **params} | ({"key": key} if key else {})
 
 
+# Pace outbound SearXNG queries so Brave/DDG are less likely to 429/CAPTCHA.
+# This is not SearXNG server.limiter (that 429s the agent on loopback).
+_searxng_lock = threading.Lock()
+_searxng_last_request = 0.0
+
+
+def _searxng_min_interval_sec() -> float:
+    raw = (os.environ.get("SEARXNG_MIN_INTERVAL_SEC") or "2").strip()
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        return 2.0
+
+
+def _pace_searxng() -> None:
+    """Sleep so successive web searches respect SEARXNG_MIN_INTERVAL_SEC."""
+    global _searxng_last_request
+    interval = _searxng_min_interval_sec()
+    with _searxng_lock:
+        now = time.monotonic()
+        wait = interval - (now - _searxng_last_request)
+        if wait > 0:
+            time.sleep(wait)
+        _searxng_last_request = time.monotonic()
+
+
 def _searxng_base() -> str:
     """Base URL of the private SearXNG instance (no trailing slash)."""
     raw = (os.environ.get("SEARXNG_URL") or "").strip().rstrip("/")
@@ -164,6 +192,7 @@ def _searxng_base() -> str:
 
 def _searxng_search(query: str, limit: int) -> list[tuple[str, str, str]]:
     """Query local SearXNG. Bypasses the public-host check used for web_fetch."""
+    _pace_searxng()
     base = _searxng_base()
     url = f"{base}/search"
     try:

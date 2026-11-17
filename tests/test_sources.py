@@ -189,6 +189,38 @@ def test_searxng_maps_json_results(monkeypatch):
     ]
 
 
+def test_searxng_paces_successive_web_searches(monkeypatch):
+    monkeypatch.setenv("SEARXNG_URL", "http://127.0.0.1:8080")
+    monkeypatch.setenv("SEARXNG_MIN_INTERVAL_SEC", "0.05")
+    sources._searxng_last_request = 0.0
+    sleeps: list[float] = []
+
+    class FakeResponse:
+        status_code = 200
+
+        def json(self):
+            return {"results": [{"title": "t", "url": "https://example.com/", "content": "c"}]}
+
+    class FakeClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, url, params=None):
+            return FakeResponse()
+
+    monkeypatch.setattr(sources.httpx, "Client", FakeClient)
+    monkeypatch.setattr(sources.time, "sleep", lambda s: sleeps.append(s))
+    search("one", "web")
+    search("two", "web")
+    assert sleeps and sleeps[0] > 0
+
+
 def test_searxng_empty_results(monkeypatch):
     monkeypatch.setenv("SEARXNG_URL", "http://127.0.0.1:8080")
 
