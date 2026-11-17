@@ -291,7 +291,7 @@ fake sandbox. Default tests do not call a model or the network; the optional
 
 | File | Content |
 | --- | --- |
-| `src/search_agent/agent.py` | the loop, tool definitions, evidence check, `verify` |
+| `src/search_agent/agent.py` | the loop, tool definitions, find note/extract, quote passages, `verify` |
 | `src/search_agent/sources.py` | search sources, readers, interception check, source store |
 | `src/search_agent/browser.py` | lazy Playwright Chromium + Readability fallback for `web_fetch` |
 | `src/search_agent/sandbox.py` | the Docker container |

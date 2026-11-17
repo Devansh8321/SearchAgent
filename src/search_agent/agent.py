@@ -71,8 +71,10 @@ SANDBOX_SYSTEM = """
 - bash runs in a disposable Linux container with network access. Its directory /work is
   kept for this run. Use it to clone a repository, check out the commit an issue names,
   inspect, build or run the code, and reproduce a reported failure.
-- Command output is not evidence. To cite a file, open it with read_file (a path relative
-  to /work); that returns a source_id like web_fetch does."""
+- Command output is not evidence. To cite a file, open it with read_file.
+- source_ids from read_file are valid evidence; cite them the same way as web_fetch.
+- read_file path is under /work: <clone-dir>/<path-in-repo> (clone into click/ →
+  click/src/...)."""
 MAX_FILE_BYTES = 2 * 1024**2
 # In a git checkout, name an unmodified file as <origin>@<commit>:<path in repository>.
 GIT_NAME = (
@@ -128,10 +130,15 @@ def _tools(answer_schema: dict[str, Any], sandbox: bool) -> list[dict[str, Any]]
         ),
         tool(
             "read_file",
-            "Open a text file under /work as numbered lines and store it as a citable source. "
-            "`offset` and `find` work as in web_fetch.",
+            "Open a /work file as a citable source (`offset`/`find` as in web_fetch).",
             {
-                "path": {"type": "string"},
+                "path": {
+                    "type": "string",
+                    "description": (
+                        "Relative to /work (or /work/…). Include the clone directory: "
+                        "click/src/click/core.py, not src/click/core.py."
+                    ),
+                },
                 "offset": {"type": "integer", "minimum": 1},
                 "find": {"type": "string"},
             },
