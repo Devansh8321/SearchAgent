@@ -119,6 +119,84 @@ def test_workspace_sources_not_indexed(tmp_path: Path):
         assert hits == []
 
 
+def _attach_text_run(
+    catalog: CampaignCatalog,
+    root: Path,
+    run_id: str,
+    text: str,
+    url: str,
+) -> str:
+    out = root / run_id
+    store = SourceStore(out / "sources")
+    record = store.add(text, kind="web_fetch", requested_url=url, final_url=url)
+    (out / "run.json").write_text(
+        json.dumps({"run_id": run_id, "outcome": "max_turns_exhausted", "source_count": 1})
+    )
+    (out / "transcript.json").write_text("[]")
+    catalog.register_run(run_id=run_id, out_dir=out, outcome="max_turns_exhausted", source_count=1)
+    catalog.attach_run("nccl", run_id)
+    return record["source_id"]
+
+
+def test_fts_or_matches_partial_query_terms(tmp_path: Path):
+    """OR matching finds a passage when only some query tokens overlap (AND would miss)."""
+    with CampaignCatalog(tmp_path / "campaigns") as catalog:
+        _attach_text_run(
+            catalog,
+            tmp_path,
+            "run-a",
+            "ProcessGroupNCCL watchdog timeout occurred after the worker failed.\n",
+            "https://github.com/ex/repo/issues/1",
+        )
+        hits = catalog.search_passages(
+            "nccl", "ProcessGroupNCCL worker failure timeout", top_k=5
+        )
+        assert hits
+        assert hits[0]["original_run_id"] == "run-a"
+        assert "watchdog" in hits[0]["content"].lower() or "timeout" in hits[0]["content"].lower()
+
+
+def test_fts_bm25_prefers_multi_term_source(tmp_path: Path):
+    with CampaignCatalog(tmp_path / "campaigns") as catalog:
+        _attach_text_run(
+            catalog,
+            tmp_path,
+            "run-weak",
+            "Unrelated notes about a generic timeout in networking docs.\n",
+            "https://example.org/timeout-only",
+        )
+        _attach_text_run(
+            catalog,
+            tmp_path,
+            "run-strong",
+            "NCCL watchdog timeout during collective allreduce hang.\n",
+            "https://github.com/ex/repo/issues/9",
+        )
+        hits = catalog.search_passages("nccl", "NCCL watchdog timeout", top_k=5)
+        assert hits
+        assert hits[0]["original_run_id"] == "run-strong"
+
+
+def test_fts_top_k_returns_distinct_sources(tmp_path: Path):
+    with CampaignCatalog(tmp_path / "campaigns") as catalog:
+        for i in range(4):
+            # Long enough to create overlapping FTS windows on the same source.
+            body = "\n".join(
+                [f"line {j} NCCL watchdog timeout case {i}" for j in range(90)]
+            )
+            _attach_text_run(
+                catalog,
+                tmp_path,
+                f"run-{i}",
+                body + "\n",
+                f"https://github.com/ex/repo/issues/{i}",
+            )
+        hits = catalog.search_passages("nccl", "NCCL watchdog timeout", top_k=3)
+        keys = {(h["original_run_id"], h["original_source_id"]) for h in hits}
+        assert len(hits) == 3
+        assert len(keys) == 3
+
+
 def test_web_fetch_refresh_unchanged_records_check(tmp_path: Path):
     pages = {URL: PAGE}
 

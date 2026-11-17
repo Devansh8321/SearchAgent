@@ -51,6 +51,7 @@ Authoritative design: `Search_Agent_v2_Campaign_Memory_Handoff_2026-11-17.md`.
 | **C1** | Done | Unique `run_id`, `run.json` lifecycle/outcome manifest; refuse reuse of populated `out_dir` (not only `result.json`). Failed runs keep sources. |
 | **C2** | Done | SQLite `CampaignCatalog` under `./campaigns` (or `--campaigns-dir`): manual `attach_run`, hash-checked snapshot import with original `captured_at` + lineage; `web_fetch(refresh=true)` for freshness checks/new versions. `workspace:` origins excluded from auto index. |
 | **C3** | Done | LLM tool `search_evidence(query, top_k)` when `--campaign` / `campaign_id` is set; FTS5 lexical passages from prior campaign runs; register into active `SourceStore` before citation. |
+| **C3 FTS tighten** | Done | `search_passages`: OR-joined tokens (not AND), `ORDER BY bm25(passages)`, over-fetch then dedupe so `top_k` is distinct sources. |
 | **D1/D2** | Deferred | BGE-M3 chunk embeddings + FAISS hybrid behind the same `search_evidence` tool — after Slice C acceptance. |
 
 Outcome-agnostic reuse: catalog eligibility is integrity/provenance, not presence of `result.json`.

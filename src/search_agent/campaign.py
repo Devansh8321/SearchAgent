@@ -296,15 +296,22 @@ class CampaignCatalog:
         top_k: int = 5,
         exclude_run_id: str | None = None,
     ) -> list[dict[str, Any]]:
-        """Lexical FTS5 search over prior-run passages in the campaign."""
+        """Lexical FTS5 search over prior-run passages in the campaign.
+
+        Tokens are OR-joined so partial overlap still matches; BM25 ranks
+        multi-term hits first. Over-fetch then dedupe so ``top_k`` is distinct
+        sources, not overlapping windows of the same document.
+        """
         q = (query or "").strip()
         if not q:
             return []
-        # Simple FTS query: quote tokens join with AND for distinctive terms.
         tokens = re.findall(r"[A-Za-z0-9_./+-]+", q)
         if not tokens:
             return []
-        fts_query = " ".join(f'"{t}"' for t in tokens[:12])
+        # OR + BM25: prefer passages that hit more query terms without requiring all.
+        fts_query = " OR ".join(f'"{t}"' for t in tokens[:12])
+        want = max(1, top_k)
+        fetch_limit = min(80, max(want * 8, 40))
         params: list[Any] = [campaign_id, fts_query]
         sql = """
             SELECT passages.run_id AS run_id,
@@ -318,7 +325,8 @@ class CampaignCatalog:
                    o.kind AS kind,
                    o.requested_url AS requested_url,
                    o.final_url AS final_url,
-                   o.text_path AS text_path
+                   o.text_path AS text_path,
+                   bm25(passages) AS rank
             FROM passages
             JOIN source_occurrences o
               ON o.run_id = passages.run_id AND o.source_id = passages.source_id
@@ -327,8 +335,8 @@ class CampaignCatalog:
         if exclude_run_id:
             sql += " AND passages.run_id != ?"
             params.append(exclude_run_id)
-        sql += " LIMIT ?"
-        params.append(max(1, top_k))
+        sql += " ORDER BY rank LIMIT ?"
+        params.append(fetch_limit)
         try:
             rows = self._conn.execute(sql, params).fetchall()
         except sqlite3.OperationalError:
@@ -356,6 +364,8 @@ class CampaignCatalog:
                     "text_path": row["text_path"],
                 }
             )
+            if len(results) >= want:
+                break
         return results
 
     def sync_run_from_out_dir(self, out_dir: Path) -> str | None:
