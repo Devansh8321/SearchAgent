@@ -96,9 +96,33 @@ curl -s "http://127.0.0.1:8080/search?q=sqlite+wal&format=json" | head
 
 Set `SEARXNG_URL=http://127.0.0.1:8080` in the package `.env` (loaded by the
 CLI). The compose stack binds `127.0.0.1:8080` only; JSON is enabled in
-`searxng/core-config/settings.yml`. The request limiter is off because this
-instance is loopback-only and the agent is the client. GitHub issues, Stack
-Overflow, and OpenAlex do not use SearXNG.
+`searxng/core-config/settings.yml`. Default engines: duckduckgo, brave, bing,
+qwant, google (HTML scrapes — they can CAPTCHA or return “too many requests”).
+SearXNG's server limiter stays off (loopback; the agent is the client). GitHub,
+Stack Overflow, and OpenAlex do not use SearXNG.
+
+**Brave API (optional).** Scrape `brave` often suspends under bursty searches. For
+stable web hits, add a [Brave Search API](https://api-dashboard.search.brave.com/)
+key as `braveapi` in `searxng/core-config/settings.yml`, put `braveapi` in
+`keep_only`, set `inactive: false`, then recreate the core container.
+
+```yaml
+# in searxng/core-config/settings.yml (keep_only + engines:)
+- name: braveapi
+  engine: braveapi
+  api_key: "YOUR-BRAVE-API-KEY"
+  inactive: false
+```
+
+**Logs.** When `web` returns empty results, check upstream engines:
+
+```bash
+docker logs searxng-core --tail 80
+# or follow: docker logs -f searxng-core
+```
+
+Look for `CAPTCHA`, `too many requests`, or `access denied` on duckduckgo /
+brave / google / bing. JSON answers also include `unresponsive_engines`.
 
 GitHub and Stack Overflow go through their APIs because the HTML pages load
 comments lazily or answer non-browser clients with HTTP 403. Both work without
