@@ -642,6 +642,39 @@ def test_identical_pages_at_two_urls_keep_distinct_source_ids(tmp_path):
     assert fetches[0]["source_id"].startswith("src_")
 
 
+def test_search_semantic_signal_is_hint_not_a_filter(tmp_path):
+    from test_embeddings import FakeEmbedder
+
+    query = "NCCL timeout"
+    survey = "https://example.org/survey"
+    issue = "https://github.com/org/x/issues/1"
+
+    def search(q, source):
+        return [
+            {"title": "overview", "url": survey, "snippet": "broad survey"},
+            {"title": "watchdog", "url": issue, "snippet": "NCCL hang"},
+        ]
+
+    embedder = FakeEmbedder(
+        {
+            query: [1.0, 0.0],
+            "overview\nbroad survey": [1.0, 0.0],
+            "watchdog\nNCCL hang": [0.2, 0.8],
+        }
+    )
+    with pytest.raises(ResearchError):
+        run(
+            tmp_path,
+            [("search", {"query": query, "source": "web"})],
+            search=search,
+            embedder=embedder,
+            max_turns=1,
+        )
+    results = tool_outputs(tmp_path)[0]["results"]
+    assert [r["url"] for r in results] == [survey, issue]
+    assert results[0]["signals"]["semantic_relevance"] > results[1]["signals"]["semantic_relevance"]
+
+
 def test_direct_web_fetch_then_search_sets_fetched_not_seen(tmp_path):
     url = "https://example.org/only-fetched"
 

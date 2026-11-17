@@ -25,3 +25,10 @@ The authoritative SRS markdown lives in `../Search_Agent_Plan/` (outside this gi
 |---|---|---|
 | **R05 / NFR-04** | Improved | `SourceStore` separates content SHA-256 files from per-origin occurrence records (`src_NNNNNN`). Distinct URLs with identical text keep distinct `source_id` / citation `url` values while sharing one `.txt` snapshot. Records store `kind`, `requested_url`, `final_url`. |
 | **R13** | Edge case fixed | `mark_web_fetched` no longer marks URLs as search-seen. |
+
+## Slice 2 — R12 semantic_relevance signal (BGE-M3)
+
+| ID | Status | Change |
+|---|---|---|
+| **R12** | Semantic annotation added | Optional `signals.semantic_relevance` = cosine(embed(query), embed(title+snippet)) via self-hosted **BAAI/bge-m3** (`SEARCH_AGENT_EMBEDDINGS=1`, extra `search-agent[embeddings]`). **Prioritization only** — no hard top-k cutoff, no hit dropping, provider order preserved. Field omitted when embeddings are off or fail. |
+| **R09 FAISS** | Not in this slice | Session chunk retrieval remains later; do not confuse with search-candidate scoring. |

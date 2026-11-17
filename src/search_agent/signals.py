@@ -1,17 +1,22 @@
-"""Lightweight search-hit annotations for R12/R13 (no ranking, no embeddings).
+"""Lightweight search-hit annotations for R12/R13.
 
 ``lexical_relevance`` is a deterministic overlap heuristic, not a calibrated
-probability. Semantic embedding scores are deferred and must not be fabricated.
-``seen_before`` / ``already_fetched`` are run-scoped research-history flags, not
-full evidence-novelty detection.
+probability. Optional ``semantic_relevance`` is cosine similarity from an
+embedding model (default BGE-M3 when enabled) — a prioritization hint only;
+hits are never dropped or reordered by score. ``seen_before`` /
+``already_fetched`` are run-scoped research-history flags, not full
+evidence-novelty detection.
 """
 
 from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit, urlunsplit
+
+if TYPE_CHECKING:
+    from .embeddings import Embedder
 
 # Tokenize query/title/snippet; keep CamelCase / error-like identifiers intact.
 _TOKEN = re.compile(r"[A-Za-z][A-Za-z0-9_./+-]{1,}|[0-9]+[A-Za-z][A-Za-z0-9_./+-]*")
@@ -189,30 +194,47 @@ class RunURLTracker:
         *,
         query: str,
         provider: str,
+        embedder: Embedder | None = None,
     ) -> list[dict[str, Any]]:
-        """Annotate hits in provider order; snapshot seen set before the whole batch."""
+        """Annotate hits in provider order; snapshot seen set before the whole batch.
+
+        When ``embedder`` is set, adds ``semantic_relevance`` (cosine) per hit.
+        Provider order is unchanged; no hit is removed for a low score.
+        """
         prior_seen = set(self._seen)
+        titles_snippets = [
+            (str(hit.get("title") or ""), str(hit.get("snippet") or "")) for hit in hits
+        ]
+        semantic: list[float | None] = [None] * len(hits)
+        if embedder is not None and hits:
+            from .embeddings import semantic_scores
+
+            semantic = semantic_scores(query, titles_snippets, embedder)
+
         annotated: list[dict[str, Any]] = []
         batch_keys: list[str] = []
-        for hit in hits:
+        for index, hit in enumerate(hits):
             url = str(hit.get("url") or "")
             key = normalize_url(url)
-            title = str(hit.get("title") or "")
-            snippet = str(hit.get("snippet") or "")
+            title, snippet = titles_snippets[index]
             score, matched = lexical_overlap(query, title, snippet)
-            row = {
-                "title": title,
-                "url": url,
-                "snippet": snippet,
-                "signals": {
-                    "lexical_relevance": score,
-                    "matched_terms": matched,
-                    "source_type": classify_source_type(url, provider),
-                    "seen_before": bool(key) and key in prior_seen,
-                    "already_fetched": bool(key) and key in self._web_fetched,
-                },
+            signals: dict[str, Any] = {
+                "lexical_relevance": score,
+                "matched_terms": matched,
+                "source_type": classify_source_type(url, provider),
+                "seen_before": bool(key) and key in prior_seen,
+                "already_fetched": bool(key) and key in self._web_fetched,
             }
-            annotated.append(row)
+            if index < len(semantic) and semantic[index] is not None:
+                signals["semantic_relevance"] = semantic[index]
+            annotated.append(
+                {
+                    "title": title,
+                    "url": url,
+                    "snippet": snippet,
+                    "signals": signals,
+                }
+            )
             if key:
                 batch_keys.append(key)
         self._seen.update(batch_keys)

@@ -16,6 +16,7 @@ from typing import Any
 
 import jsonschema
 
+from .embeddings import Embedder, resolve_embedder
 from .signals import RunURLTracker
 from .sources import (
     SEARCH_SOURCES,
@@ -60,9 +61,9 @@ SYSTEM = """You are a research agent. Answer the task from sources you read in t
 - Use search to find candidates and web_fetch to read them. For bugs, error messages and
   workarounds search github_issues and stackoverflow first; for methods and measurements
   search academic; use web for standards and official documentation. Search hits may include
-  signals (lexical_relevance heuristic + matched_terms, source_type, seen_before,
-  already_fetched); still read the title and snippet, and do not drop a hit only because
-  lexical_relevance is low.
+  signals (lexical_relevance, optional semantic_relevance, matched_terms, source_type,
+  seen_before, already_fetched); still read the title and snippet; signals prioritize
+  but never eliminate hits.
 - Search snippets are leads, not evidence. Only text returned by web_fetch can be cited.
   web_fetch reads a GitHub issue with its comments and a Stack Overflow question with its
   answers.
@@ -82,12 +83,14 @@ measurements search academic; use web for standards and official documentation. 
 queries from the current evidence gap (missing trigger, version, expected behavior),
 not only from the initial brief. Prefer specific failures, constraints, methods and
 observable behavior over surveys and tutorials. Search hits include signals:
-lexical_relevance (a simple overlap heuristic, not a calibrated probability),
-matched_terms, source_type, seen_before (URL from an earlier search this run), and
-already_fetched (URL successfully web_fetch'd this run). Still read title and snippet;
-prefer leads that may add task-relevant facts or close an evidence gap; avoid needless
-re-fetching; revisit an already_fetched source when useful. Similar sources can still
-hold complementary evidence. Do not discard a hit only because lexical_relevance is low.
+lexical_relevance (overlap heuristic), optional semantic_relevance (embedding cosine
+when enabled — similarity hint, not proof of task value), matched_terms, source_type,
+seen_before (URL from an earlier search this run), and already_fetched (URL successfully
+web_fetch'd this run). All hits remain available in provider order; signals prioritize
+investigation, they do not eliminate candidates. Still read title and snippet; prefer
+leads that may add task-relevant facts or close an evidence gap (a concrete issue can
+beat a high-similarity survey). Avoid needless re-fetching; revisit an already_fetched
+source when useful. Do not discard a hit only because lexical or semantic scores are low.
 
 EVIDENCE: Search snippets are leads, never citations. Only text returned by web_fetch
 (or read_file when a sandbox is enabled) can be cited. web_fetch reads a GitHub issue
@@ -193,8 +196,9 @@ def _tools(answer_schema: dict[str, Any], sandbox: bool) -> list[dict[str, Any]]
         tool(
             "search",
             "Search one source. Returns titles, URLs, snippets and signals "
-            "(lexical_relevance heuristic + matched_terms, source_type, seen_before, "
-            "already_fetched). Provider order is unchanged; signals are hints only. "
+            "(lexical_relevance, optional semantic_relevance, matched_terms, source_type, "
+            "seen_before, already_fetched). Provider order is unchanged; all hits stay "
+            "available — signals prioritize investigation, they do not filter. "
             "github_issues and stackoverflow match ALL words: use 2-4 distinctive "
             "keywords, not a sentence. github_issues also takes qualifiers "
             "(repo:owner/name, is:issue, is:closed, label:bug). academic searches "
@@ -428,6 +432,8 @@ def research(
     fetch: Fetch = fetch_text,
     scrape: Scrape | None = None,
     extract: Extract | None = None,
+    embedder: Embedder | None = None,
+    auto_embedder: bool = True,
 ) -> dict[str, Any]:
     """Run one research task and write result.json, transcript.json and sources/ to out_dir.
 
@@ -443,6 +449,9 @@ def research(
     `fetch_text` (injectable in tests).
     `extract` is an optional (find, page) -> passages used after a substantial find miss
     (injectable in tests; default calls the chat model with EXTRACTOR_SYSTEM).
+    `embedder` injects a semantic encoder for search signals; when omitted and
+    ``auto_embedder`` is true, a BGE-M3 backend is resolved only if
+    ``SEARCH_AGENT_EMBEDDINGS`` is enabled.
     """
     if purpose is not None and purpose not in PURPOSES:
         raise ValueError(f"unknown purpose {purpose!r}; expected one of {sorted(PURPOSES)}")
@@ -474,6 +483,9 @@ def research(
     result: dict[str, Any] | None = None
     fetched: dict[str, dict[str, str]] = {}  # requested or final URL -> stored source
     url_tracker = RunURLTracker()
+    active_embedder = embedder if embedder is not None else (
+        resolve_embedder() if auto_embedder else None
+    )
 
     def run_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         nonlocal result
@@ -533,7 +545,9 @@ def research(
                 query = str(args.get("query", ""))
                 hits = search(query, provider)
                 hits = [h for h in hits if not is_blocked(h["url"], blocked)]
-                annotated = url_tracker.annotate_search(hits, query=query, provider=provider)
+                annotated = url_tracker.annotate_search(
+                    hits, query=query, provider=provider, embedder=active_embedder
+                )
                 note = {} if annotated else {"note": "no results; use fewer or different keywords"}
                 return {"ok": True, "results": annotated, **note}
             else:
