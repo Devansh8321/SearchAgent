@@ -16,7 +16,7 @@ from typing import Any
 
 import jsonschema
 
-from .embeddings import Embedder, resolve_embedder
+from .embeddings import CachingEmbedder, Embedder, resolve_embedder
 from .signals import RunURLTracker
 from .sources import (
     SEARCH_SOURCES,
@@ -483,9 +483,14 @@ def research(
     result: dict[str, Any] | None = None
     fetched: dict[str, dict[str, str]] = {}  # requested or final URL -> stored source
     url_tracker = RunURLTracker()
-    active_embedder = embedder if embedder is not None else (
-        resolve_embedder() if auto_embedder else None
-    )
+    if embedder is not None:
+        active_embedder: Embedder | None = (
+            embedder if isinstance(embedder, CachingEmbedder) else CachingEmbedder(embedder)
+        )
+    elif auto_embedder:
+        active_embedder = resolve_embedder()
+    else:
+        active_embedder = None
 
     def run_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         nonlocal result

@@ -7,3 +7,4 @@ runs/
 .DS_Store
 .env
 searxng/.env
+eval/out/

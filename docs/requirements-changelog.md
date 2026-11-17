@@ -32,3 +32,11 @@ The authoritative SRS markdown lives in `../Search_Agent_Plan/` (outside this gi
 |---|---|---|
 | **R12** | Semantic annotation added | Optional `signals.semantic_relevance` = cosine(embed(query), embed(title+snippet)) via self-hosted **BAAI/bge-m3** (`SEARCH_AGENT_EMBEDDINGS=1`, extra `search-agent[embeddings]`). **Prioritization only** — no hard top-k cutoff, no hit dropping, provider order preserved. Field omitted when embeddings are off or fail. |
 | **R09 FAISS** | Not in this slice | Session chunk retrieval remains later; do not confuse with search-candidate scoring. |
+
+## Semantic signal evaluation (cache + probe)
+
+| Item | Change |
+|---|---|
+| **Run-scoped cache** | `CachingEmbedder` wraps the live encoder; batch-encodes only text misses; `research()` wraps injected embedders too. |
+| **Probe** | `eval/semantic_probe.py` + `eval/semantic_probe_queries.txt` write inspectable tables under `eval/out/` with real BGE-M3 when enabled. No ranking policy change. |
+| **Review** | `eval/README.md` human checklist: flag task-worthy low-rank/low-semantic hits vs high-semantic surveys. |

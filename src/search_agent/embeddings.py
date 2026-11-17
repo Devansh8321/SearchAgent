@@ -58,6 +58,7 @@ class SentenceTransformerEmbedder:
     def __init__(self, model_name: str | None = None) -> None:
         self.model_name = model_name or embedding_model_name()
         self._model: Any = None
+        self.load_seconds: float | None = None
 
     def embed(self, texts: Sequence[str]) -> list[list[float]]:
         if not texts:
@@ -73,6 +74,8 @@ class SentenceTransformerEmbedder:
     def _load(self) -> Any:
         if self._model is not None:
             return self._model
+        import time
+
         try:
             from sentence_transformers import SentenceTransformer
         except ImportError as exc:
@@ -80,18 +83,59 @@ class SentenceTransformerEmbedder:
                 "sentence-transformers is required for embeddings; "
                 "install with: pip install 'search-agent[embeddings]'"
             ) from exc
+        started = time.perf_counter()
         self._model = SentenceTransformer(self.model_name)
+        self.load_seconds = time.perf_counter() - started
         return self._model
 
 
-def resolve_embedder() -> Embedder | None:
-    """Return a live embedder when enabled and importable; otherwise None."""
+class CachingEmbedder:
+    """Run-scoped text→vector cache; batch-encodes only cache misses.
+
+    Keys are exact strings (search query or ``title\\nsnippet``). Failures from
+    the inner embedder propagate to the caller (``semantic_scores`` omits fields).
+    """
+
+    def __init__(self, inner: Embedder) -> None:
+        self.inner = inner
+        self._cache: dict[str, list[float]] = {}
+        self.hits = 0
+        self.misses = 0
+
+    def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        if not texts:
+            return []
+        unique_misses: list[str] = []
+        seen_miss: set[str] = set()
+        for text in texts:
+            if text in self._cache:
+                self.hits += 1
+                continue
+            self.misses += 1
+            if text not in seen_miss:
+                seen_miss.add(text)
+                unique_misses.append(text)
+        if unique_misses:
+            vectors = self.inner.embed(unique_misses)
+            if len(vectors) != len(unique_misses):
+                raise RuntimeError("embedder returned the wrong number of vectors")
+            for text, vector in zip(unique_misses, vectors, strict=True):
+                self._cache[text] = list(vector)
+        return [list(self._cache[text]) for text in texts]
+
+
+def resolve_embedder(*, cache: bool = True) -> Embedder | None:
+    """Return a live embedder when enabled and importable; otherwise None.
+
+    When ``cache`` is true (default), wrap with a run-scoped ``CachingEmbedder``.
+    """
     if not embeddings_enabled():
         return None
     try:
-        return SentenceTransformerEmbedder()
+        inner: Embedder = SentenceTransformerEmbedder()
     except Exception:
         return None
+    return CachingEmbedder(inner) if cache else inner
 
 
 def semantic_scores(

@@ -112,3 +112,44 @@ def test_cosine_matches_normalized_dot_product():
     b = [4.0, 3.0]
     expected = (3 * 4 + 4 * 3) / (5.0 * 5.0)
     assert math.isclose(cosine_similarity(a, b), expected)
+
+
+def test_caching_embedder_batches_only_misses():
+    from search_agent.embeddings import CachingEmbedder
+
+    class Counting(FakeEmbedder):
+        def __init__(self):
+            super().__init__(
+                {
+                    "q": [1.0, 0.0],
+                    "a\nb": [0.0, 1.0],
+                    "c\nd": [1.0, 1.0],
+                }
+            )
+            self.calls: list[list[str]] = []
+
+        def embed(self, texts):
+            self.calls.append(list(texts))
+            return super().embed(texts)
+
+    inner = Counting()
+    cached = CachingEmbedder(inner)
+    first = cached.embed(["q", "a\nb"])
+    second = cached.embed(["q", "a\nb", "c\nd"])
+    assert first[0] == [1.0, 0.0]
+    assert len(inner.calls) == 2
+    assert inner.calls[0] == ["q", "a\nb"]
+    assert inner.calls[1] == ["c\nd"]  # only the miss
+    assert second[0] == first[0] and second[1] == first[1]
+    assert cached.hits >= 2 and cached.misses >= 3
+
+
+def test_caching_embedder_failure_propagates_for_omit_path():
+    from search_agent.embeddings import CachingEmbedder, semantic_scores
+
+    class Boom:
+        def embed(self, texts):
+            raise RuntimeError("boom")
+
+    scores = semantic_scores("q", [("t", "s")], CachingEmbedder(Boom()))
+    assert scores == [None]

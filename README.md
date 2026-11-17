@@ -224,6 +224,8 @@ labels the user text as a research brief, and loads `schemas/seed.json`
 without `--purpose` stays general research with a string answer. Do not ask
 the agent to write the instruction, the container, the tests, or a solution.
 Frozen comparison briefs and the human R19 quality rubric live under `eval/`.
+To inspect real BGE-M3 `semantic_relevance` on live search hits (no reordering),
+see `eval/README.md` and `eval/semantic_probe.py`.
 
 ## Extend
 
