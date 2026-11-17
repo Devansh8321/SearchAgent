@@ -1,34 +1,12 @@
-# Technical search queries for BGE-M3 semantic_relevance inspection.
-# One query per line. Lines starting with # are ignored.
-# Inspired by frozen seed briefs / ML-systems failure modes — not TB task copies.
+# Legacy plain-text query list (one query per line).
+# Prefer eval/semantic_probe_cases.jsonl — each case has source + research brief.
+# Kept so older --queries invocations still work (all forced to source=web).
 
-NCCL watchdog timeout distributed training
-ProcessGroupNCCL hang collective
-asyncio TaskGroup cancellation finally cleanup
-Python SIGINT cancel running asyncio tasks
-HTML sanitizer XSS bypass script event handler
-DOMPurify mXSS mutation XSS
-Golden Gate BsaI overhang collision primer design
-oligotm primer Tm calculation BsaI assembly
-FEAL linear cryptanalysis known plaintext
-lightweight block cipher differential attack FEAL
-takeoff landing frame detection long jump video
-monocular sports video ground contact detection
-JAX Flax LLM pretraining throughput H100
-PyTorch FSDP checkpoint corruption recovery
-freight dispatch driver hours ADR constraints CLI
-Kubernetes CNI EADDRINUSE race restart
-sqlite WAL header format bytes
-git packfile thin pack index corruption
-vLLM continuous batching preemption
-sglang radix cache prefix mismatch
-ReLU network model extraction query complexity
-Playwright headless Chromium CSP script injection
-OpenSSL self-signed certificate SAN mismatch
-nginx request logging buffer overflow config
-torch distributed ProcessGroup timeout NCCL_ASYNC_ERROR_HANDLING
-CUDA illegal memory access during allreduce
-asyncio BoundedSemaphore leak on cancel
-Stack Overflow exact error string "watchdog timeout"
-PyTorch issue ProcessGroupNCCL
-official NCCL documentation error handling
+NCCL collective watchdog timeout rank failure
+rootless buildkit overlayfs snapshotter failure
+kubernetes pod termination race condition
+glusterfs split brain recovery data inconsistency
+asyncio cancellation deadlock taskgroup
+postgresql concurrent index creation deadlock
+grpc stream reset connection race condition
+pytorch fsdp checkpoint resharding error
