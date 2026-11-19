@@ -283,6 +283,7 @@ def test_searching_cannot_use_up_the_reads(tmp_path):
     assert outputs[2]["ok"] and result["usage"] | {"turns": 0} == {
         "turns": 0,
         "searches": 1,
+        "evidence_searches": 0,
         "reads": 1,
         "prompt_tokens": 0,
         "completion_tokens": 0,

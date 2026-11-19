@@ -316,6 +316,11 @@ def test_search_evidence_cross_run_and_scope(tmp_path: Path):
     )
     assert result["campaign_id"] == "nccl"
     assert result["evidence"][0]["source_id"].startswith("src_")
+    assert result["usage"]["evidence_searches"] == 1
+    assert result["usage"]["searches"] == 0
+    run_meta = json.loads((run_b / "run.json").read_text())
+    assert run_meta["usage"]["evidence_searches"] == 1
+    assert run_meta["usage"]["searches"] == 0
 
     run_c = tmp_path / "run-c"
 

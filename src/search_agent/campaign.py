@@ -1,14 +1,21 @@
-"""Campaign catalog: manual run grouping, snapshot lookup/import, FTS5 passages."""
+"""Campaign catalog: manual run grouping, snapshot lookup/import, FTS5 + optional FAISS."""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import sqlite3
 from pathlib import Path
 from typing import Any
 
+from .embeddings import Embedder, embedding_model_name
+from .evidence_retrieval import (
+    EvidenceRetrievalMode,
+    reciprocal_rank_fusion,
+    resolve_evidence_retrieval,
+)
 from .run_meta import load_run_manifest, utc_now
 from .sources import SourceError, SourceStore, read_source
 
@@ -16,6 +23,9 @@ from .sources import SourceError, SourceStore, read_source
 _WORKSPACE_ORIGIN = re.compile(r"^workspace:", re.IGNORECASE)
 PASSAGE_LINES = 40
 PASSAGE_OVERLAP = 5
+PASSAGE_WARN_CHARS = 8_000
+INDEX_VERSION = 1
+_log = logging.getLogger(__name__)
 
 
 def _connect(db_path: Path) -> sqlite3.Connection:
@@ -383,6 +393,350 @@ class CampaignCatalog:
             source_count=int(meta.get("source_count") or 0),
         )
         return str(meta["run_id"])
+
+    def _indexes_dir(self) -> Path:
+        path = self.root / "indexes"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def _faiss_path(self, campaign_id: str) -> Path:
+        return self._indexes_dir() / f"{campaign_id}.faiss"
+
+    def _manifest_path(self, campaign_id: str) -> Path:
+        return self._indexes_dir() / f"{campaign_id}.manifest.json"
+
+    def list_campaign_passages(self, campaign_id: str) -> list[dict[str, Any]]:
+        """All FTS passage rows for a campaign joined to occurrence metadata."""
+        rows = self._conn.execute(
+            """
+            SELECT passages.run_id AS run_id,
+                   passages.source_id AS source_id,
+                   passages.content AS content,
+                   passages.start_line AS start_line,
+                   passages.end_line AS end_line,
+                   o.origin_url AS origin_url,
+                   o.captured_at AS captured_at,
+                   o.content_sha256 AS content_sha256,
+                   o.kind AS kind,
+                   o.requested_url AS requested_url,
+                   o.final_url AS final_url,
+                   o.text_path AS text_path
+            FROM passages
+            JOIN source_occurrences o
+              ON o.run_id = passages.run_id AND o.source_id = passages.source_id
+            WHERE passages.campaign_id = ?
+            ORDER BY passages.run_id, passages.source_id, passages.start_line
+            """,
+            (campaign_id,),
+        ).fetchall()
+        return [dict(row) for row in rows]
+
+    def rebuild_semantic_index(
+        self,
+        campaign_id: str,
+        embedder: Embedder,
+        *,
+        model_name: str | None = None,
+    ) -> dict[str, Any]:
+        """Full FAISS rebuild for one campaign (explicit; not called from attach_run)."""
+        cid = campaign_id.strip()
+        if not cid:
+            raise ValueError("campaign_id is required")
+        passages = self.list_campaign_passages(cid)
+        model = model_name or embedding_model_name()
+        if not passages:
+            # Empty but consistent index artifacts.
+            manifest = {
+                "campaign_id": cid,
+                "model_name": model,
+                "index_version": INDEX_VERSION,
+                "ntotal": 0,
+                "passages": [],
+            }
+            self._manifest_path(cid).write_text(json.dumps(manifest, indent=2) + "\n")
+            self._write_faiss(cid, [], dim=8)
+            return manifest
+
+        texts = [str(p["content"]) for p in passages]
+        for text in texts:
+            if len(text) > PASSAGE_WARN_CHARS:
+                _log.warning(
+                    "campaign %s passage length %s exceeds %s chars; embedding may truncate",
+                    cid,
+                    len(text),
+                    PASSAGE_WARN_CHARS,
+                )
+        vectors = embedder.embed(texts)
+        if len(vectors) != len(passages):
+            raise SourceError("embedder returned the wrong number of passage vectors")
+        dim = len(vectors[0]) if vectors else 8
+        entries = []
+        for faiss_id, (passage, vector) in enumerate(zip(passages, vectors, strict=True)):
+            if len(vector) != dim:
+                raise SourceError("inconsistent embedding dimensions")
+            entries.append(
+                {
+                    "faiss_id": faiss_id,
+                    "run_id": passage["run_id"],
+                    "source_id": passage["source_id"],
+                    "start_line": int(passage["start_line"]),
+                    "end_line": int(passage["end_line"]),
+                    "content_sha256": passage["content_sha256"],
+                }
+            )
+        self._write_faiss(cid, vectors, dim=dim)
+        manifest = {
+            "campaign_id": cid,
+            "model_name": model,
+            "index_version": INDEX_VERSION,
+            "ntotal": len(entries),
+            "dim": dim,
+            "passages": entries,
+        }
+        self._manifest_path(cid).write_text(json.dumps(manifest, indent=2) + "\n")
+        return manifest
+
+    def _write_faiss(self, campaign_id: str, vectors: list[list[float]], *, dim: int) -> None:
+        import numpy as np
+
+        try:
+            import faiss
+        except ImportError as exc:
+            raise SourceError(
+                "faiss-cpu is required for semantic campaign indexes; "
+                "install with: pip install 'search-agent[embeddings]'"
+            ) from exc
+        index = faiss.IndexFlatIP(dim)
+        if vectors:
+            mat = np.asarray(vectors, dtype=np.float32)
+            # Assume caller already L2-normalized (SentenceTransformer / tests).
+            index.add(mat)
+        faiss.write_index(index, str(self._faiss_path(campaign_id)))
+
+    def load_semantic_index(self, campaign_id: str) -> tuple[Any, dict[str, Any]]:
+        """Load FAISS + manifest; reject inconsistent pairs."""
+        faiss_path = self._faiss_path(campaign_id)
+        manifest_path = self._manifest_path(campaign_id)
+        if not faiss_path.is_file() or not manifest_path.is_file():
+            raise SourceError(f"no semantic index for campaign {campaign_id!r}; rebuild first")
+        try:
+            import faiss
+        except ImportError as exc:
+            raise SourceError(
+                "faiss-cpu is required for semantic campaign indexes; "
+                "install with: pip install 'search-agent[embeddings]'"
+            ) from exc
+        manifest = json.loads(manifest_path.read_text())
+        index = faiss.read_index(str(faiss_path))
+        ntotal = int(manifest.get("ntotal") or 0)
+        if index.ntotal != ntotal:
+            raise SourceError(
+                f"semantic index mismatch for {campaign_id!r}: "
+                f"faiss ntotal={index.ntotal} manifest ntotal={ntotal}"
+            )
+        if int(manifest.get("index_version") or 0) != INDEX_VERSION:
+            raise SourceError(
+                f"semantic index version mismatch for {campaign_id!r}; rebuild required"
+            )
+        if manifest.get("campaign_id") != campaign_id:
+            raise SourceError("semantic manifest campaign_id does not match load request")
+        return index, manifest
+
+    def _resolve_manifest_hit(self, campaign_id: str, entry: dict[str, Any]) -> dict[str, Any] | None:
+        """Join a FAISS manifest entry to live passage + occurrence rows."""
+        row = self._conn.execute(
+            """
+            SELECT passages.content AS content,
+                   o.origin_url AS origin_url,
+                   o.captured_at AS captured_at,
+                   o.content_sha256 AS content_sha256,
+                   o.kind AS kind,
+                   o.requested_url AS requested_url,
+                   o.final_url AS final_url,
+                   o.text_path AS text_path
+            FROM passages
+            JOIN source_occurrences o
+              ON o.run_id = passages.run_id AND o.source_id = passages.source_id
+            WHERE passages.campaign_id = ?
+              AND passages.run_id = ?
+              AND passages.source_id = ?
+              AND passages.start_line = ?
+              AND passages.end_line = ?
+            """,
+            (
+                campaign_id,
+                entry["run_id"],
+                entry["source_id"],
+                int(entry["start_line"]),
+                int(entry["end_line"]),
+            ),
+        ).fetchone()
+        if row is None:
+            return None
+        if row["content_sha256"] != entry.get("content_sha256"):
+            return None
+        return {
+            "original_run_id": entry["run_id"],
+            "original_source_id": entry["source_id"],
+            "content": row["content"],
+            "start_line": int(entry["start_line"]),
+            "end_line": int(entry["end_line"]),
+            "url": row["origin_url"],
+            "captured_at": row["captured_at"],
+            "content_sha256": row["content_sha256"],
+            "kind": row["kind"],
+            "requested_url": row["requested_url"],
+            "final_url": row["final_url"],
+            "text_path": row["text_path"],
+        }
+
+    def search_semantic(
+        self,
+        campaign_id: str,
+        query: str,
+        *,
+        embedder: Embedder,
+        top_k: int = 5,
+        exclude_run_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """FAISS-only passage search; returns same hit shape as search_passages."""
+        q = (query or "").strip()
+        if not q:
+            return []
+        index, manifest = self.load_semantic_index(campaign_id)
+        if index.ntotal == 0:
+            return []
+        vectors = embedder.embed([q])
+        if not vectors or not vectors[0]:
+            return []
+        import numpy as np
+
+        want = max(1, top_k)
+        # Over-fetch then filter exclude_run / dedupe sources.
+        pool = min(index.ntotal, max(want * 8, 40))
+        query_vec = np.asarray([vectors[0]], dtype=np.float32)
+        _scores, positions = index.search(query_vec, pool)
+        by_id = {int(p["faiss_id"]): p for p in manifest.get("passages") or []}
+        results: list[dict[str, Any]] = []
+        seen: set[tuple[str, str]] = set()
+        for faiss_id in positions[0].tolist():
+            if faiss_id < 0:
+                continue
+            entry = by_id.get(int(faiss_id))
+            if entry is None:
+                continue
+            if exclude_run_id and entry["run_id"] == exclude_run_id:
+                continue
+            key = (entry["run_id"], entry["source_id"])
+            if key in seen:
+                continue
+            hit = self._resolve_manifest_hit(campaign_id, entry)
+            if hit is None:
+                continue
+            seen.add(key)
+            results.append(hit)
+            if len(results) >= want:
+                break
+        return results
+
+    @staticmethod
+    def _passage_key(hit: dict[str, Any]) -> str:
+        return (
+            f"{hit['original_run_id']}\0{hit['original_source_id']}\0"
+            f"{hit.get('start_line')}\0{hit.get('end_line')}"
+        )
+
+    def search_evidence(
+        self,
+        campaign_id: str,
+        query: str,
+        *,
+        top_k: int = 5,
+        exclude_run_id: str | None = None,
+        mode: EvidenceRetrievalMode | str | None = None,
+        embedder: Embedder | None = None,
+    ) -> tuple[list[dict[str, Any]], str]:
+        """Dispatch lexical / semantic / hybrid. Returns (hits, mode_used)."""
+        resolved = resolve_evidence_retrieval(None if mode is None else str(mode))
+        want = max(1, top_k)
+        note_mode = resolved
+
+        def lexical() -> list[dict[str, Any]]:
+            return self.search_passages(
+                campaign_id, query, top_k=want, exclude_run_id=exclude_run_id
+            )
+
+        def semantic() -> list[dict[str, Any]]:
+            if embedder is None:
+                raise SourceError("semantic retrieval requires an embedder")
+            return self.search_semantic(
+                campaign_id,
+                query,
+                embedder=embedder,
+                top_k=want,
+                exclude_run_id=exclude_run_id,
+            )
+
+        if resolved == "lexical":
+            return lexical(), note_mode
+
+        if resolved == "semantic":
+            try:
+                return semantic(), note_mode
+            except Exception:
+                return lexical(), "lexical"
+
+        # hybrid
+        lex_hits: list[dict[str, Any]] = []
+        sem_hits: list[dict[str, Any]] = []
+        try:
+            lex_hits = self.search_passages(
+                campaign_id, query, top_k=want, exclude_run_id=exclude_run_id
+            )
+        except Exception:
+            lex_hits = []
+        try:
+            if embedder is not None:
+                sem_hits = self.search_semantic(
+                    campaign_id,
+                    query,
+                    embedder=embedder,
+                    top_k=want,
+                    exclude_run_id=exclude_run_id,
+                )
+        except Exception:
+            sem_hits = []
+
+        if not sem_hits and not lex_hits:
+            return [], "lexical" if embedder is None else note_mode
+        if not sem_hits:
+            return lex_hits, "lexical"
+        if not lex_hits:
+            return sem_hits, "semantic"
+
+        by_key = {self._passage_key(h): h for h in lex_hits}
+        by_key.update({self._passage_key(h): h for h in sem_hits})
+        ranking_ids = reciprocal_rank_fusion(
+            [
+                [self._passage_key(h) for h in lex_hits],
+                [self._passage_key(h) for h in sem_hits],
+            ]
+        )
+        # Distinct sources, preserving RRF order (first passage per source wins).
+        results: list[dict[str, Any]] = []
+        seen_sources: set[tuple[str, str]] = set()
+        for key in ranking_ids:
+            hit = by_key.get(key)
+            if hit is None:
+                continue
+            src = (hit["original_run_id"], hit["original_source_id"])
+            if src in seen_sources:
+                continue
+            seen_sources.add(src)
+            results.append(hit)
+            if len(results) >= want:
+                break
+        return results, note_mode
 
 
 def numbered_passage(text: str, start_line: int = 1) -> str:

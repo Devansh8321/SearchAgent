@@ -19,6 +19,7 @@ import jsonschema
 
 from .campaign import CampaignCatalog, numbered_passage
 from .embeddings import CachingEmbedder, Embedder, resolve_embedder
+from .evidence_retrieval import resolve_evidence_retrieval
 from .run_meta import assert_fresh_out_dir, new_run_id, utc_now, write_run_manifest
 from .signals import RunURLTracker
 from .sources import (
@@ -248,10 +249,10 @@ def _tools(
                 tool(
                     "search_evidence",
                     "Search historical source passages from earlier runs in the host-selected "
-                    "campaign (lexical). Returns numbered passages already registered in this "
-                    "run with active source_ids, original capture times, and provenance. "
-                    "Does not search the public web. Use search/web_fetch for new sources; "
-                    "use web_fetch refresh=true when you need current remote state.",
+                    "campaign. Returns numbered passages already registered in this run with "
+                    "active source_ids, original capture times, and provenance. Does not search "
+                    "the public web. Use search/web_fetch for new sources; use web_fetch "
+                    "refresh=true when you need current remote state.",
                     {
                         "query": {"type": "string"},
                         "top_k": {"type": "integer", "minimum": 1, "maximum": 20},
@@ -476,6 +477,7 @@ def research(
     campaign_id: str | None = None,
     campaigns_dir: Path | None = None,
     run_id: str | None = None,
+    evidence_retrieval: str | None = None,
 ) -> dict[str, Any]:
     """Run one research task and write result.json, transcript.json and sources/ to out_dir.
 
@@ -494,11 +496,13 @@ def research(
     `embedder` injects a semantic encoder for search signals; when omitted and
     ``auto_embedder`` is true, a BGE-M3 backend is resolved only if
     ``SEARCH_AGENT_EMBEDDINGS`` is enabled.
-    ``campaign_id`` enables lexical ``search_evidence`` over prior runs attached to that
+    ``campaign_id`` enables ``search_evidence`` over prior runs attached to that
     campaign (catalog under ``campaigns_dir``, default ``./campaigns``).
+    ``evidence_retrieval`` selects lexical | semantic | hybrid (host-only; default hybrid).
     """
     if purpose is not None and purpose not in PURPOSES:
         raise ValueError(f"unknown purpose {purpose!r}; expected one of {sorted(PURPOSES)}")
+    evidence_mode = resolve_evidence_retrieval(evidence_retrieval)
     out_dir = Path(out_dir)
     assert_fresh_out_dir(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -516,7 +520,14 @@ def research(
     if answer_schema is None:
         answer_schema = load_seed_schema() if seed_mode else {"type": "string"}
     store = SourceStore(out_dir / "sources")
-    usage = {"turns": 0, "searches": 0, "reads": 0, "prompt_tokens": 0, "completion_tokens": 0}
+    usage = {
+        "turns": 0,
+        "searches": 0,
+        "evidence_searches": 0,
+        "reads": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+    }
     extract_fn = extract
     limits = {"searches": max_searches, "reads": max_reads}
     if sandbox:
@@ -547,6 +558,15 @@ def research(
     allowed_tools = {"search", "web_fetch"} | ({"bash", "read_file"} if sandbox else set())
     if catalog is not None:
         allowed_tools = allowed_tools | {"search_evidence"}
+
+    def search_budget_used() -> int:
+        return int(usage["searches"]) + int(usage["evidence_searches"])
+
+    def budget_left() -> dict[str, int]:
+        left = {kind: limits[kind] - usage.get(kind, 0) for kind in limits}
+        # Live search + search_evidence share max_searches.
+        left["searches"] = limits["searches"] - search_budget_used()
+        return left
 
     def run_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
         nonlocal result
@@ -581,23 +601,25 @@ def research(
         url = str(args.get("url", ""))
         refresh = bool(args.get("refresh"))
         # Separate budgets, so that searching cannot use up the reads.
-        kind = {"search": "searches", "bash": "commands", "search_evidence": "searches"}.get(
+        kind = {"search": "searches", "bash": "commands", "search_evidence": "evidence_searches"}.get(
             name, "reads"
         )
         try:
             if name == "search_evidence":
                 if catalog is None or not campaign_id:
                     raise SourceError("search_evidence requires a host-selected campaign")
-                if usage["searches"] >= limits["searches"]:
+                if search_budget_used() >= limits["searches"]:
                     raise SourceError("no searches left in this run; work with what you have")
-                usage["searches"] += 1
+                usage["evidence_searches"] += 1
                 query = str(args.get("query") or "")
                 top_k = int(args.get("top_k") or 5)
-                hits = catalog.search_passages(
+                hits, _mode_used = catalog.search_evidence(
                     campaign_id,
                     query,
                     top_k=top_k,
                     exclude_run_id=active_run_id,
+                    mode=evidence_mode,
+                    embedder=active_embedder,
                 )
                 results = []
                 for hit in hits:
@@ -652,16 +674,18 @@ def research(
                 in_git = named["exit_code"] == 0 and GIT_NAMED.fullmatch(named["output"])
                 origin = named["output"] if in_git else f"workspace:{relative}"
                 record = store.add(text, kind="read_file", origin=origin)
-            elif usage[kind] >= limits[kind]:
+            elif name == "search" and search_budget_used() >= limits["searches"]:
+                raise SourceError("no searches left in this run; work with what you have")
+            elif name != "search" and usage.get(kind, 0) >= limits.get(kind, 0) and kind in limits:
                 raise SourceError(f"no {kind} left in this run; work with what you have")
             elif name == "bash":
-                usage[kind] += 1
+                usage["commands"] += 1
                 command = str(args.get("command", ""))
                 if is_blocked(command, blocked):
                     raise SourceError("this command names a source that is blocked for this run")
                 return {"ok": True, **sandbox.run(command)}
             elif name == "search":
-                usage[kind] += 1
+                usage["searches"] += 1
                 provider = str(args.get("source") or "web")
                 query = str(args.get("query", ""))
                 hits = search(query, provider)
@@ -768,7 +792,7 @@ def research(
                     output = None
                 output = output or {"ok": False, "error": "tool arguments must be one JSON object"}
                 if call.function.name != "submit":
-                    output["left"] = {kind: limits[kind] - usage[kind] for kind in limits}
+                    output["left"] = budget_left()
                 messages.append(
                     {
                         "role": "tool",

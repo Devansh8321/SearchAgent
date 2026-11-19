@@ -78,3 +78,20 @@ For **each** case (use the brief as the task-seed lens):
 
 That multi-domain baseline informs whether a later R12 multi-signal
 prioritization change is justified.
+
+## Campaign evidence retrieval (Slice D)
+
+Compares `lexical` / `semantic` / `hybrid` on one tiny synthetic campaign
+(exact-identifier vs paraphrase queries + latency). Observational — no SLOs.
+
+```bash
+# Fake embedder (deterministic; no GPU / HF download)
+.venv/bin/python eval/evidence_retrieval_eval.py
+
+# Optional real BGE-M3
+SEARCH_AGENT_EMBEDDINGS=1 .venv/bin/python eval/evidence_retrieval_eval.py --real-embedder
+```
+
+Writes `eval/out/evidence_retrieval/summary.md` and `summary.jsonl`. Expect
+lexical strong on exact ids; with the fake embedder, paraphrase cases favor
+semantic/hybrid. Real-model quality is a separate review pass.

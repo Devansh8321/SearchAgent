@@ -5,7 +5,8 @@ Default model: BAAI/bge-m3 (self-hosted via sentence-transformers when the
 **prioritization hints only** — never as a rejection threshold. If embeddings
 are disabled or unavailable, callers omit ``semantic_relevance`` entirely.
 
-FAISS / session memory is out of scope here.
+Campaign FAISS indexes live in ``campaign.py`` (explicit rebuild); this module
+only provides the embedder protocol used by both search signals and rebuild.
 """
 
 from __future__ import annotations

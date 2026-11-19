@@ -52,6 +52,15 @@ Authoritative design: `Search_Agent_v2_Campaign_Memory_Handoff_2026-11-17.md`.
 | **C2** | Done | SQLite `CampaignCatalog` under `./campaigns` (or `--campaigns-dir`): manual `attach_run`, hash-checked snapshot import with original `captured_at` + lineage; `web_fetch(refresh=true)` for freshness checks/new versions. `workspace:` origins excluded from auto index. |
 | **C3** | Done | LLM tool `search_evidence(query, top_k)` when `--campaign` / `campaign_id` is set; FTS5 lexical passages from prior campaign runs; register into active `SourceStore` before citation. |
 | **C3 FTS tighten** | Done | `search_passages`: OR-joined tokens (not AND), `ORDER BY bm25(passages)`, over-fetch then dedupe so `top_k` is distinct sources. |
-| **D1/D2** | Deferred | BGE-M3 chunk embeddings + FAISS hybrid behind the same `search_evidence` tool — after Slice C acceptance. |
 
 Outcome-agnostic reuse: catalog eligibility is integrity/provenance, not presence of `result.json`.
+
+## Slice D — Semantic campaign retrieval
+
+| Stage | Status | Change |
+|---|---|---|
+| **D1** | Done | Explicit `CampaignCatalog.rebuild_semantic_index(campaign_id, embedder)` (not inside `attach_run`). Per-campaign `IndexFlatIP` + sibling JSON manifest (`faiss_id → run/source/lines/sha`, `model_name`, `index_version`). Load rejects FAISS/manifest count or version mismatches. `faiss-cpu` on `search-agent[embeddings]`. |
+| **D2** | Done | Host mode `SEARCH_AGENT_EVIDENCE_RETRIEVAL` / `research(..., evidence_retrieval=...)` / CLI `--evidence-retrieval`: `lexical` \| `semantic` \| `hybrid` (default **hybrid**). Hybrid merges FTS + FAISS with simple RRF (`k=60`) then distinct-source `top_k`. Semantic/hybrid fall back to lexical when embedder/index missing or fails. Mode is never a tool arg. |
+| **D3** | Done | Offline harness `eval/evidence_retrieval_eval.py` compares the three modes (exact id, paraphrase, latency) on a tiny synthetic campaign. Observational — no SLOs yet. |
+
+FTS tighten already landed in C3; no further FTS milestone in D unless eval shows need.

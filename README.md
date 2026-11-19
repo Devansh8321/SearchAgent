@@ -33,10 +33,11 @@ cd searxng && docker compose up -d && cd ..
 .venv/bin/search-agent run "$(cat eval/briefs/03-distributed-nccl.md)" \
     --purpose task_seed --out runs/seed-nccl --model gpt-5.4
 
-# Same brief in a campaign (enables lexical search_evidence over prior attached runs)
+# Same brief in a campaign (enables search_evidence over prior attached runs)
 .venv/bin/search-agent run "$(cat eval/briefs/03-distributed-nccl.md)" \
     --purpose task_seed --out runs/seed-nccl-b --model gpt-5.4 \
-    --campaign nccl-research --campaigns-dir campaigns
+    --campaign nccl-research --campaigns-dir campaigns \
+    --evidence-retrieval hybrid
 
 # Re-check a finished run: file hashes and every quote
 .venv/bin/search-agent verify runs/click
@@ -55,6 +56,7 @@ cd searxng && docker compose up -d && cd ..
 | `--max-reads N` | 15 | network read budget; re-reading a stored source is free |
 | `--campaign ID` | off | host-selected campaign; enables `search_evidence` |
 | `--campaigns-dir DIR` | `./campaigns` | SQLite campaign catalog root |
+| `--evidence-retrieval` | `$SEARCH_AGENT_EVIDENCE_RETRIEVAL` or `hybrid` | `lexical` \| `semantic` \| `hybrid` (host-only) |
 | `--sandbox` | off | give the model a Docker sandbox |
 | `--sandbox-image NAME` | `python:3.12-bookworm` | sandbox image |
 
@@ -67,19 +69,44 @@ runs them:
 | --- | --- | --- |
 | `search(query, source)` | queries one source; returns titles, URLs, snippets plus `signals` (lexical, optional `semantic_relevance`, `matched_terms`, `source_type`, `seen_before` / `already_fetched`); provider order unchanged; no hard filtering | no |
 | `web_fetch(url, offset, find, refresh?)` | reads the URL, stores text, returns numbered lines; `refresh=true` bypasses the in-run cache (unchanged bytes → check event; changed → new snapshot) | yes |
-| `search_evidence(query, top_k?)` | when `--campaign` is set: lexical FTS5 over prior runs in that campaign; hash-checks and registers into this run | yes (after registration) |
+| `search_evidence(query, top_k?)` | when `--campaign` is set: campaign passages via host mode (lexical FTS5 / FAISS / hybrid RRF); hash-checks and registers into this run | yes (after registration) |
 | `bash(command)` | runs the command in the sandbox | no |
 | `read_file(path, offset, find)` | reads a workspace file, stores the text (`find` as in `web_fetch`) | yes |
 | `submit(answer, evidence)` | validates the answer and every evidence item | n/a |
 
-### Campaign memory (Slice C)
+### Campaign memory (Slice C + D)
 
 A **campaign** is a manually chosen group of runs that may share evidence. The host
 passes `--campaign`; the model never picks the campaign id. Attach finished runs
-with `CampaignCatalog.attach_run(...)` (see `src/search_agent/campaign.py`). Each
-run writes `run.json` (`run_id`, outcome, timestamps). Historical passages keep
+with `CampaignCatalog.attach_run(...)` (FTS only — see `src/search_agent/campaign.py`).
+Each run writes `run.json` (`run_id`, outcome, timestamps). Historical passages keep
 their original capture time; use `web_fetch(..., refresh=true)` when current
-remote state matters. FAISS / semantic campaign retrieval is Slice D (not yet).
+remote state matters.
+
+**Retrieval modes** (host env / CLI / `research(..., evidence_retrieval=...)`; never a
+tool argument):
+
+| Mode | Behavior |
+| --- | --- |
+| `lexical` | FTS5 only (OR tokens + BM25; `top_k` = distinct sources) |
+| `semantic` | FAISS `IndexFlatIP` over passage embeddings (BGE-M3) |
+| `hybrid` | FTS + FAISS → simple RRF (`k=60`) → distinct-source `top_k` (**default**) |
+
+Rebuild the semantic index explicitly after attaching runs (not automatic on attach):
+
+```python
+from search_agent import CampaignCatalog
+from search_agent.embeddings import resolve_embedder
+
+with CampaignCatalog("campaigns") as catalog:
+    catalog.rebuild_semantic_index("nccl-research", resolve_embedder())
+```
+
+Artifacts: `campaigns/indexes/<campaign_id>.faiss` + `.manifest.json`. Inconsistent
+pairs are refused. If the embedder/index is missing or fails, `semantic`/`hybrid`
+fall back to lexical so the tool stays usable. Requires `pip install 'search-agent[embeddings]'`
+(`sentence-transformers` + `faiss-cpu`). Light mode comparison:
+`eval/evidence_retrieval_eval.py` (see `eval/README.md`).
 
 Three rules do the work:
 

@@ -49,6 +49,12 @@ def main() -> None:
         else None,
         help="directory for campaign catalog SQLite (default: ./campaigns)",
     )
+    run.add_argument(
+        "--evidence-retrieval",
+        choices=["lexical", "semantic", "hybrid"],
+        default=None,
+        help="campaign search_evidence mode (default: env SEARCH_AGENT_EVIDENCE_RETRIEVAL or hybrid)",
+    )
     check = commands.add_parser("verify", help="re-check a saved result against its sources")
     check.add_argument("out", type=Path)
     args = parser.parse_args()
@@ -78,6 +84,7 @@ def main() -> None:
             sandbox=sandbox,
             campaign_id=args.campaign,
             campaigns_dir=args.campaigns_dir,
+            evidence_retrieval=args.evidence_retrieval,
         )
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
