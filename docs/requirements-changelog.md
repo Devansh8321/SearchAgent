@@ -64,3 +64,12 @@ Outcome-agnostic reuse: catalog eligibility is integrity/provenance, not presenc
 | **D3** | Done | Offline harness `eval/evidence_retrieval_eval.py` compares the three modes (exact id, paraphrase, latency) on a tiny synthetic campaign. Observational — no SLOs yet. |
 
 FTS tighten already landed in C3; no further FTS milestone in D unless eval shows need.
+
+## V3 — Supervisor-orchestrated evidence campaigns
+
+| Stage | Status | Change |
+|---|---|---|
+| **V3-A** | Done | Sequential supervisor loop with three tools (`conduct_research`, `search_campaign_evidence`, `finish_campaign`); awaited automatic handoff; mocked research in tests. |
+| **V3-B** | Done | Additive `purpose=evidence_collection`: dedicated prompt, `submit({findings})` only (empty allowed), host `build_run_outcome` adapter matching Slice A envelope. No `unresolved_questions`. V2 `task_seed` unchanged. |
+
+V3-C (real sequential wiring) and V3-D (cross-run finish verification) are not started.

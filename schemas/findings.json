@@ -1,0 +1,21 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["findings"],
+  "properties": {
+    "findings": {
+      "type": "array",
+      "description": "Source-supported observations for this brief only. May be empty.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["claim", "source_id", "quote"],
+        "properties": {
+          "claim": {"type": "string"},
+          "source_id": {"type": "string"},
+          "quote": {"type": "string"}
+        }
+      }
+    }
+  }
+}

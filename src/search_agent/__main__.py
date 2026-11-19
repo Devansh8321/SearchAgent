@@ -27,8 +27,11 @@ def main() -> None:
     run.add_argument("--model", default=os.environ.get("SEARCH_AGENT_MODEL"))
     run.add_argument(
         "--purpose",
-        choices=["task_seed"],
-        help="task_seed: seed mission + schemas/seed.json unless --answer-schema is set",
+        choices=["task_seed", "evidence_collection"],
+        help=(
+            "task_seed: seed mission + schemas/seed.json; "
+            "evidence_collection: V3 findings-only worker (no campaign seed)"
+        ),
     )
     run.add_argument("--answer-schema", type=Path, help="JSON Schema file for the answer")
     run.add_argument("--block", action="append", default=[], help="URL substring to exclude")
