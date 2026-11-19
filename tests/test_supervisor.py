@@ -81,7 +81,6 @@ def test_v3a_supervisor_narrows_brief_then_finishes(tmp_path: Path):
                     "quote": "waiter remains blocked after Cancel",
                 }
             ],
-            "unresolved_questions": ["What conditions trigger the stranded waiter?"],
             "sources_fetched": [{"source_id": "src_000001", "url": "https://example.org/a"}],
             "usage": {"turns": 5, "searches": 2, "evidence_searches": 0},
         },
@@ -96,7 +95,6 @@ def test_v3a_supervisor_narrows_brief_then_finishes(tmp_path: Path):
                     "quote": "cancel during wait leaves the waiter blocked",
                 }
             ],
-            "unresolved_questions": [],
             "sources_fetched": [{"source_id": "src_000002", "url": "https://example.org/b"}],
             "usage": {"turns": 4, "searches": 1, "evidence_searches": 1},
         },
@@ -202,7 +200,6 @@ def test_v3a_optional_search_then_finish(tmp_path: Path):
                     "quote": "blocked waiter after cancel path",
                 }
             ],
-            "unresolved_questions": [],
             "sources_fetched": [],
             "usage": {},
         }
@@ -261,7 +258,6 @@ def test_v3a_finish_rejects_invalid_payload():
             "status": "completed",
             "brief": brief,
             "findings": [],
-            "unresolved_questions": [],
             "sources_fetched": [],
             "usage": {},
         }

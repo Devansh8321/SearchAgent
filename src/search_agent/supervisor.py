@@ -414,12 +414,19 @@ def run_supervisor(
                     }
                 )
                 pending_budget_finish = False
-            response = client.chat.completions.create(
-                model=model,
-                messages=messages,
-                tools=supervisor_tools(),
-                timeout=MODEL_TIMEOUT_SECONDS,
-            )
+            create_kwargs: dict[str, Any] = {
+                "model": model,
+                "messages": messages,
+                "tools": supervisor_tools(),
+                "timeout": MODEL_TIMEOUT_SECONDS,
+            }
+            # Prefer provider-side serial tool calls when supported.
+            try:
+                response = client.chat.completions.create(
+                    **create_kwargs, parallel_tool_calls=False
+                )
+            except TypeError:
+                response = client.chat.completions.create(**create_kwargs)
             if response.usage:
                 usage["prompt_tokens"] += response.usage.prompt_tokens or 0
                 usage["completion_tokens"] += response.usage.completion_tokens or 0
@@ -433,13 +440,27 @@ def run_supervisor(
                     }
                 )
                 continue
+            # Host guard: at most one conduct_research per model turn.
+            research_started = False
             for call in message.tool_calls or []:
+                name = call.function.name
                 try:
                     args = json.loads(call.function.arguments)
-                    output = (
-                        run_tool(call.function.name, args) if isinstance(args, dict) else None
-                    )
                 except json.JSONDecodeError:
+                    args = None
+                if name == "conduct_research" and research_started:
+                    output = {
+                        "ok": False,
+                        "error": (
+                            "only one conduct_research per supervisor turn; "
+                            "wait for the prior handoff before another investigation"
+                        ),
+                    }
+                elif isinstance(args, dict):
+                    if name == "conduct_research":
+                        research_started = True
+                    output = run_tool(name, args)
+                else:
                     output = None
                 output = output or {
                     "ok": False,

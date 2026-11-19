@@ -71,5 +71,6 @@ FTS tighten already landed in C3; no further FTS milestone in D unless eval show
 |---|---|---|
 | **V3-A** | Done | Sequential supervisor loop with three tools (`conduct_research`, `search_campaign_evidence`, `finish_campaign`); awaited automatic handoff; mocked research in tests. |
 | **V3-B** | Done | Additive `purpose=evidence_collection`: dedicated prompt, `submit({findings})` only (empty allowed), host `build_run_outcome` adapter matching Slice A envelope. No `unresolved_questions`. V2 `task_seed` unchanged. |
+| **V3-C** | Done | Host `make_conduct_research` awaits real evidence_collection runs, auto-attaches sources, returns Slice A handoff; catalog-backed `search_campaign_evidence`; at most one `conduct_research` per supervisor turn (`parallel_tool_calls=False` + host guard). |
 
-V3-C (real sequential wiring) and V3-D (cross-run finish verification) are not started.
+V3-D (cross-run finish verification, stronger resume/failure policy, eval gate) is not started.
