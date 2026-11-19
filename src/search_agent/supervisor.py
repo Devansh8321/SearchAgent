@@ -1,0 +1,471 @@
+"""V3-A: sequential campaign supervisor with mocked research handoffs.
+
+Locked tool surface (three tools):
+  conduct_research(brief)       — awaited; return value is the automatic handoff
+  search_campaign_evidence(...) — optional historical passage lookup
+  finish_campaign(...)          — supervisor-authored seed (structural check in A)
+
+Host/tool-dispatch guarantees sequential execution and budgets. The system prompt
+guides research *decisions*, not synchronization ("wait until research finishes").
+
+Frozen conduct_research envelope (stable for V3-B+):
+
+  completed: run_id, status="completed", brief,
+             findings[{claim,source_id,quote}],
+             sources_fetched, usage, runs_used, runs_remaining
+  failed:    run_id, status="failed", brief, error{kind,message},
+             sources_fetched, usage, runs_used, runs_remaining
+  (No unresolved_questions — gaps are supervisor-owned.)
+
+finish_campaign in V3-A accepts a structured payload and stops the loop.
+Cross-run quote verification is V3-D.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Callable
+
+import jsonschema
+
+from .agent import ResearchError
+
+ConductResearch = Callable[[str], dict[str, Any]]
+
+SUPERVISOR_SYSTEM = """ROLE
+You coordinate one evidence-gathering campaign for downstream task construction.
+You plan successive research briefs and write the final task seed yourself.
+Researchers collect verifiable findings; they do not produce the campaign seed.
+
+DOWNSTREAM TASK (what construction builds later — not your output)
+A full terminal task package typically includes: a public instruction (goal and
+constraints), an executable environment (initial state, tools, files), a
+reference solution, a verifier/tests that decide pass/fail, and run config.
+Your seed is only the evidence-backed technical problem that makes that package
+possible. You never write instruction.md, environment layout, solution, tests,
+Dockerfiles, or verifier logic.
+
+SEED YOU AUTHOR
+- domain: technical area the sources place the problem in.
+- problem: a substantial multi-sentence technical description — one concrete
+  challenge (failure mode, constraint, method, or observable behavior), what is
+  known from evidence, and what meaningful work remains. Not a topic title, not
+  a survey, not a solution.
+- evidence: claim + run_id + source_id + verbatim quote for material assertions.
+- status / confidence / open_gaps: honesty about completeness for construction.
+
+READY (use status=ready only if all hold)
+1. Specific: a constructor could tell what “done/broken” means without guessing.
+2. Grounded: critical facts in problem are supported by the listed quotes.
+3. Honest: unknowns are in open_gaps or clearly labeled — not invented versions,
+   triggers, root causes, or expected behavior.
+4. Handoff: real construction work remains; you did not smuggle the solution,
+   full public instruction, tests, or environment into problem.
+If any fail, use incomplete_budget or blocked (still emit the best-supported
+seed-shaped draft). Confidence is qualitative sufficiency, not a probability.
+
+TOOLS
+- conduct_research(brief): run one investigation; the tool response includes
+  findings or failure plus remaining budget. Use that result to plan next.
+- search_campaign_evidence(query): optional — read stored campaign passages when
+  findings need source-level context. Not live web search.
+- finish_campaign(...): submit your authored seed when READY or budget is exhausted.
+
+PLANNING
+Use the initial campaign snapshot and each conduct_research result. Determine
+the current candidate, materially unsupported claims, and the single
+highest-value next evidence gap toward READY. Do not repeat broad research
+briefs without explaining what new evidence is needed for constructibility.
+
+DELEGATION
+Call conduct_research with a narrow, answerable investigation. Communicate
+relevant prior leads, the precise gap, and what observations/quotes are needed.
+Nudge the researcher to search_evidence when old sources matter; ask for a
+fresh check when historical issue status or version information may be stale.
+Never dictate the conclusion.
+
+REVIEW
+After each research result, evaluate against READY: concrete observed need;
+factual grounding; identifiable remaining work; claim–evidence support; enough
+specificity for a later verifier to be inventable. A failure may leave useful
+source leads; it is not automatically a reason to repeat the same query.
+Do not launch another run when READY already holds. Use search_campaign_evidence
+only when original passage text would materially improve the next decision.
+
+FINALIZE
+Finish when READY holds, or when the attempt budget is exhausted.
+In both cases author the best defensible problem with source-bound claims,
+status, confidence and open_gaps. Do not invent unsupported detail.
+Supervisor notes are not evidence; quotes must resolve to preserved sources.
+"""
+
+# Schema accepted by finish_campaign in V3-A (structural only; not provenance-verified).
+FINISH_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["seed", "evidence", "status", "confidence", "open_gaps", "rationale"],
+    "properties": {
+        "seed": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["domain", "problem"],
+            "properties": {
+                "domain": {"type": "string"},
+                "problem": {"type": "string"},
+            },
+        },
+        "evidence": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["claim", "run_id", "source_id", "quote"],
+                "properties": {
+                    "claim": {"type": "string"},
+                    "run_id": {"type": "string"},
+                    "source_id": {"type": "string"},
+                    "quote": {"type": "string"},
+                },
+            },
+        },
+        "status": {
+            "type": "string",
+            "enum": ["ready", "incomplete_budget", "blocked"],
+        },
+        "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
+        "open_gaps": {"type": "array", "items": {"type": "string"}},
+        "rationale": {"type": "string"},
+    },
+}
+
+MODEL_TIMEOUT_SECONDS = 120
+
+
+def _tool(name: str, description: str, properties: dict[str, Any], required: list[str]) -> dict:
+    return {
+        "type": "function",
+        "function": {
+            "name": name,
+            "description": description,
+            "parameters": {"type": "object", "properties": properties, "required": required},
+        },
+    }
+
+
+def supervisor_tools() -> list[dict[str, Any]]:
+    """Initial V3 surface: three tools. No inspect_campaign / polling tools."""
+    return [
+        _tool(
+            "conduct_research",
+            "Run one bounded evidence-collection investigation for the current campaign. "
+            "Supply a focused brief: what needs evidence, relevant prior findings, and "
+            "which uncertainties to resolve. Returns verified findings or a structured "
+            "failure, plus remaining research budget. Nudge historical search_evidence "
+            "in the brief when prior campaign sources matter; do not assume they are "
+            "current.",
+            {"brief": {"type": "string"}},
+            ["brief"],
+        ),
+        _tool(
+            "search_campaign_evidence",
+            "Search source passages previously fetched within the current campaign. Use "
+            "when returned findings are incomplete, conflicting, or need source-level "
+            "context before another investigation or the final seed. Returns passage text, "
+            "run/source refs, line ranges and capture timestamps. Stored evidence only — "
+            "not live web. Optional during normal progress.",
+            {
+                "query": {"type": "string"},
+                "top_k": {"type": "integer", "minimum": 1, "maximum": 20},
+            },
+            ["query"],
+        ),
+        _tool(
+            "finish_campaign",
+            "Submit the supervisor-authored final task seed using evidence across research "
+            "runs. Produce domain + substantial problem, cite claims with run/source/"
+            "quote, and report status, confidence and open_gaps. Use ready when READY; "
+            "incomplete_budget at the attempt ceiling; blocked when further progress is "
+            "obstructed. Never invent missing technical facts.",
+            {
+                "seed": FINISH_SCHEMA["properties"]["seed"],
+                "evidence": FINISH_SCHEMA["properties"]["evidence"],
+                "status": FINISH_SCHEMA["properties"]["status"],
+                "confidence": FINISH_SCHEMA["properties"]["confidence"],
+                "open_gaps": FINISH_SCHEMA["properties"]["open_gaps"],
+                "rationale": {"type": "string"},
+            },
+            ["seed", "evidence", "status", "confidence", "open_gaps", "rationale"],
+        ),
+    ]
+
+
+class SupervisorState:
+    """Compact cross-run planning record (not citable evidence)."""
+
+    def __init__(self, *, campaign_id: str, objective: str, attempts_max: int) -> None:
+        self.campaign_id = campaign_id
+        self.objective = objective
+        self.attempts_max = attempts_max
+        self.attempts_used = 0
+        self.candidate_direction: str | None = None
+        self.supporting_refs: list[dict[str, str]] = []
+        self.open_gaps: list[str] = []
+        self.next_focus: str | None = None
+        self.assessment: str = "not_started"
+        self.briefs: list[str] = []
+        self.run_envelopes: list[dict[str, Any]] = []
+        self.finished: dict[str, Any] | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "campaign_id": self.campaign_id,
+            "objective": self.objective,
+            "candidate_direction": self.candidate_direction,
+            "supporting_refs": list(self.supporting_refs),
+            "open_gaps": list(self.open_gaps),
+            "next_focus": self.next_focus,
+            "attempts_used": self.attempts_used,
+            "attempts_max": self.attempts_max,
+            "assessment": self.assessment,
+            "briefs": list(self.briefs),
+            "run_envelopes": list(self.run_envelopes),
+            "finished": self.finished,
+        }
+
+    def update_from_envelope(self, envelope: dict[str, Any]) -> None:
+        self.attempts_used += 1
+        self.briefs.append(str(envelope.get("brief") or ""))
+        self.run_envelopes.append(envelope)
+        findings = envelope.get("findings") or []
+        for item in findings:
+            if not isinstance(item, dict):
+                continue
+            ref = {
+                "run_id": str(envelope.get("run_id") or ""),
+                "source_id": str(item.get("source_id") or ""),
+            }
+            if ref["run_id"] and ref["source_id"] and ref not in self.supporting_refs:
+                self.supporting_refs.append(ref)
+        if findings:
+            claim0 = str(findings[0].get("claim") or "")
+            if claim0:
+                self.candidate_direction = claim0
+            self.assessment = "partial"
+        elif envelope.get("status") == "failed":
+            self.assessment = "failed_run"
+        if self.attempts_used >= self.attempts_max:
+            self.assessment = "budget_exhausted"
+
+    def snapshot_for_model(self) -> dict[str, Any]:
+        data = self.to_dict()
+        data.pop("run_envelopes", None)
+        data["recent_runs"] = [
+            {
+                "run_id": env.get("run_id"),
+                "status": env.get("status"),
+                "brief": env.get("brief"),
+                "findings": env.get("findings") or [],
+                "error": env.get("error"),
+            }
+            for env in self.run_envelopes[-5:]
+        ]
+        data["runs_used"] = self.attempts_used
+        data["runs_remaining"] = max(0, self.attempts_max - self.attempts_used)
+        return data
+
+    def with_budget(self, envelope: dict[str, Any]) -> dict[str, Any]:
+        """Attach host budget so the tool response is a complete automatic handoff."""
+        out = dict(envelope)
+        out["runs_used"] = self.attempts_used
+        out["runs_remaining"] = max(0, self.attempts_max - self.attempts_used)
+        return out
+
+
+def run_supervisor(
+    objective: str,
+    *,
+    campaign_id: str,
+    model: str,
+    client: Any,
+    conduct_research: ConductResearch,
+    max_research_runs: int = 4,
+    max_supervisor_turns: int = 24,
+    checkpoint_path: Path | None = None,
+    search_evidence_fn: Callable[[str, int], list[dict[str, Any]]] | None = None,
+    force_finish_on_budget: bool = True,
+) -> dict[str, Any]:
+    """Run the supervisor loop. ``conduct_research`` is injected (mocked in V3-A)."""
+    state = SupervisorState(
+        campaign_id=campaign_id,
+        objective=objective,
+        attempts_max=max_research_runs,
+    )
+    if checkpoint_path and Path(checkpoint_path).is_file():
+        prior = json.loads(Path(checkpoint_path).read_text())
+        state.candidate_direction = prior.get("candidate_direction")
+        state.supporting_refs = list(prior.get("supporting_refs") or [])
+        state.open_gaps = list(prior.get("open_gaps") or [])
+        state.next_focus = prior.get("next_focus")
+        state.assessment = prior.get("assessment") or state.assessment
+        state.attempts_used = int(prior.get("attempts_used") or 0)
+        state.briefs = list(prior.get("briefs") or [])
+        state.run_envelopes = list(prior.get("run_envelopes") or [])
+
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": SUPERVISOR_SYSTEM},
+        {
+            "role": "user",
+            "content": json.dumps(
+                {
+                    "objective": objective,
+                    "campaign_id": campaign_id,
+                    "progress": state.snapshot_for_model(),
+                    "instruction": (
+                        "Coordinate evidence collection toward a constructible task seed. "
+                        "Use conduct_research for gaps; search_campaign_evidence only when "
+                        "passage context helps; finish_campaign when READY or "
+                        "runs_remaining is 0."
+                    ),
+                },
+                ensure_ascii=False,
+            ),
+        },
+    ]
+    usage = {"turns": 0, "prompt_tokens": 0, "completion_tokens": 0}
+    finished: dict[str, Any] | None = None
+    pending_budget_finish = False
+
+    def persist() -> None:
+        if checkpoint_path is None:
+            return
+        path = Path(checkpoint_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(state.to_dict(), ensure_ascii=False, indent=2))
+
+    def search_campaign_evidence(query: str, top_k: int = 5) -> dict[str, Any]:
+        if search_evidence_fn is not None:
+            return {"results": search_evidence_fn(query, top_k)}
+        return {
+            "results": [],
+            "note": "no campaign evidence backend in V3-A (inject search_evidence_fn)",
+        }
+
+    def accept_finish(args: dict[str, Any]) -> dict[str, Any]:
+        try:
+            jsonschema.validate(args, FINISH_SCHEMA)
+        except jsonschema.ValidationError as exc:
+            return {"ok": False, "errors": [exc.message]}
+        nonlocal finished
+        finished = {
+            **args,
+            "campaign_id": campaign_id,
+            "objective": objective,
+            "attempts_used": state.attempts_used,
+        }
+        state.finished = finished
+        state.assessment = str(args.get("status") or "ready")
+        persist()
+        return {"ok": True, "result": finished}
+
+    def run_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
+        nonlocal pending_budget_finish
+        if name == "search_campaign_evidence":
+            query = str(args.get("query") or "")
+            top_k = int(args.get("top_k") or 5)
+            return {"ok": True, **search_campaign_evidence(query, top_k)}
+        if name == "conduct_research":
+            if state.attempts_used >= state.attempts_max:
+                pending_budget_finish = True
+                return {
+                    "ok": False,
+                    "error": "research attempt budget exhausted; call finish_campaign",
+                    "runs_used": state.attempts_used,
+                    "runs_remaining": 0,
+                }
+            brief = str(args.get("brief") or "").strip()
+            if not brief:
+                return {"ok": False, "error": "brief must be a nonempty string"}
+            # Awaited handoff: host runs research to completion/failure, then returns.
+            envelope = conduct_research(brief)
+            state.update_from_envelope(envelope)
+            handoff = state.with_budget(envelope)
+            if state.attempts_used >= state.attempts_max:
+                pending_budget_finish = True
+            persist()
+            return {"ok": True, **handoff}
+        if name == "finish_campaign":
+            return accept_finish(args)
+        return {"ok": False, "error": f"unknown tool {name}"}
+
+    try:
+        while finished is None and usage["turns"] < max_supervisor_turns:
+            usage["turns"] += 1
+            if pending_budget_finish and force_finish_on_budget:
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": (
+                            "Research attempt budget is exhausted. Call finish_campaign now "
+                            "with status incomplete_budget (or blocked), the best-supported "
+                            "seed, evidence pointers you already have, open_gaps, and "
+                            "confidence. Do not invent facts."
+                        ),
+                    }
+                )
+                pending_budget_finish = False
+            response = client.chat.completions.create(
+                model=model,
+                messages=messages,
+                tools=supervisor_tools(),
+                timeout=MODEL_TIMEOUT_SECONDS,
+            )
+            if response.usage:
+                usage["prompt_tokens"] += response.usage.prompt_tokens or 0
+                usage["completion_tokens"] += response.usage.completion_tokens or 0
+            message = response.choices[0].message
+            messages.append(message.model_dump(exclude_none=True))
+            if not message.tool_calls:
+                messages.append(
+                    {
+                        "role": "user",
+                        "content": "Continue with a tool call; finish with finish_campaign.",
+                    }
+                )
+                continue
+            for call in message.tool_calls or []:
+                try:
+                    args = json.loads(call.function.arguments)
+                    output = (
+                        run_tool(call.function.name, args) if isinstance(args, dict) else None
+                    )
+                except json.JSONDecodeError:
+                    output = None
+                output = output or {
+                    "ok": False,
+                    "error": "tool arguments must be one JSON object",
+                }
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call.id,
+                        "content": json.dumps(output, ensure_ascii=False),
+                    }
+                )
+            if finished is not None:
+                break
+    finally:
+        persist()
+
+    if finished is None:
+        raise ResearchError(
+            f"supervisor ended without finish_campaign after {usage['turns']} turns"
+        )
+    return {
+        "campaign_id": campaign_id,
+        "objective": objective,
+        "result": finished,
+        "progress": state.to_dict(),
+        "usage": usage,
+        "transcript": messages,
+    }
