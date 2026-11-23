@@ -24,7 +24,7 @@ from search_agent.supervisor import run_supervisor  # noqa: E402
 
 CAMPAIGNS = [
     {
-        "campaign_id": "v3c-db-storage-5-sandbox",
+        "campaign_id": "v3c-db-storage-5-sandbox-r4",
         "objective": (
             "Find a constructible technical problem in database storage and write-ahead / "
             "durability mechanics — for example how durable writes are recorded, recovered, "

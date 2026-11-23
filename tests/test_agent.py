@@ -119,7 +119,9 @@ def test_rejects_an_invented_quote_and_lets_the_model_repair(tmp_path):
         [("web_fetch", {"url": URL}), submit(quote="The WAL header is 64 bytes in size"), submit()],
     )
     rejected = [o for o in tool_outputs(tmp_path) if o.get("errors")]
-    assert "does not occur verbatim" in rejected[0]["errors"][0]
+    assert rejected[0]["errors"][0]["code"] == "quote_not_verbatim"
+    assert "does not occur verbatim" in rejected[0]["errors"][0]["message"]
+    assert "valid_indices" in rejected[0] and "recovery" in rejected[0]
     passage = rejected[0]["passages"][0]
     assert passage["evidence_index"] == 0
     assert "WAL" in passage["content"] and "32" in passage["content"]
@@ -131,7 +133,8 @@ def test_paraphrase_near_miss_shows_nearby_stored_lines(tmp_path):
     with pytest.raises(ResearchError):
         run(tmp_path, [("web_fetch", {"url": URL}), submit(quote=bad)], max_turns=2)
     rejected = next(o for o in tool_outputs(tmp_path) if o.get("errors"))
-    assert "does not occur verbatim" in rejected["errors"][0]
+    assert rejected["errors"][0]["code"] == "quote_not_verbatim"
+    assert "does not occur verbatim" in rejected["errors"][0]["message"]
     content = rejected["passages"][0]["content"]
     assert "1|" in content or "2|" in content
     assert "32 bytes" in content
@@ -142,7 +145,8 @@ def test_nonsense_quote_has_errors_without_passages(tmp_path):
     with pytest.raises(ResearchError):
         run(tmp_path, [("web_fetch", {"url": URL}), submit(quote=bad)], max_turns=2)
     rejected = next(o for o in tool_outputs(tmp_path) if o.get("errors"))
-    assert "does not occur verbatim" in rejected["errors"][0]
+    assert rejected["errors"][0]["code"] == "quote_not_verbatim"
+    assert "does not occur verbatim" in rejected["errors"][0]["message"]
     assert "passages" not in rejected
 
 
@@ -169,7 +173,9 @@ def test_rejects_a_source_id_that_was_never_fetched(tmp_path):
     with pytest.raises(ResearchError):
         run(tmp_path, [fake], max_turns=2)
     assert not (tmp_path / "result.json").exists()
-    assert "was not returned by web_fetch" in tool_outputs(tmp_path)[0]["errors"][0]
+    err = tool_outputs(tmp_path)[0]["errors"][0]
+    assert err["code"] == "unregistered_source"
+    assert "was not registered in this run" in err["message"]
 
 
 def test_blocked_sources_are_neither_listed_nor_fetched(tmp_path):

@@ -72,13 +72,14 @@ def test_import_snapshot_preserves_capture_and_new_id(tmp_path: Path):
         assert again["source_id"] == imported["source_id"]
         by_id = {imported["source_id"]: imported}
         quote = "ProcessGroupNCCL watchdog fired after 600000 ms."
-        verified, errors, _ = check_evidence(
+        verified, errors, _, valid_indices = check_evidence(
             [{"claim": "watchdog", "source_id": imported["source_id"], "quote": quote}],
             by_id,
             active.root,
         )
         assert errors == []
         assert verified
+        assert valid_indices == [0]
 
 
 def test_other_campaign_cannot_get_snapshot(tmp_path: Path):

@@ -10,7 +10,14 @@ import pytest
 from openai.types.chat import ChatCompletion
 
 from search_agent.agent import ResearchError
-from search_agent.supervisor import run_supervisor, supervisor_tools
+from search_agent.supervisor import SUPERVISOR_SYSTEM, run_supervisor, supervisor_tools
+
+
+def test_supervisor_system_requires_grounded_synthesis():
+    assert "GROUNDED SYNTHESIS" in SUPERVISOR_SYSTEM
+    assert "Evidence about one product does not establish the same behavior" in SUPERVISOR_SYSTEM
+    assert "requesting repository or implementation inspection" in SUPERVISOR_SYSTEM
+    assert "Do not prescribe code inspection" in SUPERVISOR_SYSTEM
 
 
 def _completion(name: str, args: dict):

@@ -39,7 +39,7 @@ def make_conduct_research(
     Budget counters are applied by ``run_supervisor`` after this returns — do not add them here.
 
     When ``use_sandbox`` is true, each research run gets its own Docker sandbox under
-    ``<run_out>/workspace`` (bash + read_file), torn down when that run ends.
+    ``<run_out>/workspace`` (bash + read_sandbox_file), torn down when that run ends.
     """
     campaigns_dir = Path(campaigns_dir)
     runs_dir = Path(runs_dir)

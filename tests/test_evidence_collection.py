@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from search_agent import ResearchError, build_run_outcome, research
-from search_agent.agent import EVIDENCE_SYSTEM, SEED_SYSTEM
+from search_agent.agent import EVIDENCE_SYSTEM, SANDBOX_SYSTEM, SEED_SYSTEM, _tools
 from tests.test_agent import PAGE, URL, ScriptedModel, run, submit
 
 
@@ -54,6 +54,129 @@ def test_v2_task_seed_prompt_unchanged():
     assert "MISSION: You are the evidence-gathering research stage" in SEED_SYSTEM
     assert "evidence collector" in EVIDENCE_SYSTEM
     assert SEED_SYSTEM != EVIDENCE_SYSTEM
+
+
+def test_evidence_system_requires_contiguous_verbatim_quotes():
+    assert "SUBMISSION" in EVIDENCE_SYSTEM
+    assert "16–1000 characters" in EVIDENCE_SYSTEM
+    assert "Do not concatenate distant passages" in EVIDENCE_SYSTEM
+    assert "Do not resubmit the same rejected" in EVIDENCE_SYSTEM
+    assert "unchanged" in EVIDENCE_SYSTEM
+    assert "read_sandbox_file" in EVIDENCE_SYSTEM
+
+
+def test_sandbox_system_teaches_proactive_repo_investigation():
+    assert "SANDBOX INVESTIGATION" in SANDBOX_SYSTEM
+    assert "actively consider obtaining the repository" in SANDBOX_SYSTEM
+    assert "read_sandbox_file" in SANDBOX_SYSTEM
+    assert "Source IDs are not filesystem paths" in SANDBOX_SYSTEM
+    assert "do not clone repositories without a research purpose" in SANDBOX_SYSTEM
+    assert "Example investigation" in SANDBOX_SYSTEM
+    assert "implementation-level" in EVIDENCE_SYSTEM
+    assert "not merely a fallback when documentation is" in EVIDENCE_SYSTEM
+
+
+def test_sandbox_tool_descriptions_ground_paths_and_citations():
+    tools = {t["function"]["name"]: t["function"] for t in _tools({"type": "string"}, True)}
+    assert "bash" in tools and "read_sandbox_file" in tools
+    assert "read_file" not in tools
+    bash = tools["bash"]["description"]
+    assert "Check exit_code" in bash
+    assert "read_sandbox_file" in bash
+    reader = tools["read_sandbox_file"]["description"]
+    assert "does not read web pages, URLs, or registered" in reader
+    path = tools["read_sandbox_file"]["parameters"]["properties"]["path"]["description"]
+    assert "Not a URL, source_id" in path
+    web = tools["web_fetch"]["description"]
+    assert "does NOT create a file in /work" in web
+
+
+def test_sandbox_system_appended_only_when_sandbox_enabled(tmp_path: Path):
+    run_evidence(
+        tmp_path / "no_sb",
+        [("web_fetch", {"url": URL}), findings_submit()],
+        auto_embedder=False,
+    )
+    no_sb = json.loads((tmp_path / "no_sb" / "transcript.json").read_text())[0]["content"]
+    assert "SANDBOX INVESTIGATION" not in no_sb
+
+    from tests.test_sandbox import FakeSandbox
+
+    run_evidence(
+        tmp_path / "with_sb",
+        [("web_fetch", {"url": URL}), findings_submit()],
+        sandbox=FakeSandbox(tmp_path / "with_sb" / "workspace"),
+        auto_embedder=False,
+    )
+    with_sb = json.loads((tmp_path / "with_sb" / "transcript.json").read_text())[0]["content"]
+    assert "SANDBOX INVESTIGATION" in with_sb
+    assert "read_sandbox_file" in with_sb
+
+
+def tool_outputs_from(tmp_path: Path):
+    messages = json.loads((tmp_path / "transcript.json").read_text())
+    return [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+
+
+def test_web_fetch_labels_source_type(tmp_path: Path):
+    run_evidence(
+        tmp_path,
+        [("web_fetch", {"url": URL}), findings_submit()],
+        auto_embedder=False,
+    )
+    opened = next(o for o in tool_outputs_from(tmp_path) if o.get("source_id"))
+    assert opened["source_type"] == "web"
+
+
+def test_submit_reports_valid_indices_for_mixed_findings(tmp_path: Path):
+    def mixed_submit(messages):
+        fetched = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+        source_id = next(f["source_id"] for f in fetched if "source_id" in f)
+        return "submit", {
+            "findings": [
+                {
+                    "claim": "header is 32 bytes",
+                    "source_id": source_id,
+                    "quote": (
+                        "The WAL header is 32 bytes in size and consists of eight "
+                        "big-endian"
+                    ),
+                },
+                {
+                    "claim": "invented",
+                    "source_id": source_id,
+                    "quote": "this quote is definitely not on the page at all forever",
+                },
+            ]
+        }
+
+    def keep_good(messages):
+        fetched = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+        source_id = next(f["source_id"] for f in fetched if "source_id" in f)
+        return "submit", {
+            "findings": [
+                {
+                    "claim": "header is 32 bytes",
+                    "source_id": source_id,
+                    "quote": (
+                        "The WAL header is 32 bytes in size and consists of eight "
+                        "big-endian"
+                    ),
+                }
+            ]
+        }
+
+    result = run_evidence(
+        tmp_path,
+        [("web_fetch", {"url": URL}), mixed_submit, keep_good],
+        auto_embedder=False,
+    )
+    refused = next(o for o in tool_outputs_from(tmp_path) if o.get("ok") is False)
+    assert refused["valid_indices"] == [0]
+    assert refused["errors"][0]["index"] == 1
+    assert refused["errors"][0]["code"] == "quote_not_verbatim"
+    assert "Retain findings 0" in refused["recovery"]
+    assert len(result["findings"]) == 1
 
 
 def test_evidence_collection_accepts_finding_with_quote(tmp_path: Path):

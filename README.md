@@ -71,7 +71,7 @@ runs them:
 | `web_fetch(url, offset, find, refresh?)` | reads the URL, stores text, returns numbered lines; `refresh=true` bypasses the in-run cache (unchanged bytes → check event; changed → new snapshot) | yes |
 | `search_evidence(query, top_k?)` | when `--campaign` is set: campaign passages via host mode (lexical FTS5 / FAISS / hybrid RRF); hash-checks and registers into this run | yes (after registration) |
 | `bash(command)` | runs the command in the sandbox | no |
-| `read_file(path, offset, find)` | reads a workspace file, stores the text (`find` as in `web_fetch`) | yes |
+| `read_sandbox_file(path, offset, find)` | reads an existing `/work` file, stores the text (`find` as in `web_fetch`) | yes |
 | `submit(answer, evidence)` | validates the answer and every evidence item | n/a |
 
 ### Campaign memory (Slice C + D)
@@ -201,15 +201,15 @@ uv run playwright install chromium
 
 ## Sandbox
 
-With `--sandbox` the model gets `bash` and `read_file`. `bash` runs in one
-disposable Docker container per run, removed when the run ends. Only
+With `--sandbox` the model gets `bash` and `read_sandbox_file`. `bash` runs in
+one disposable Docker container per run, removed when the run ends. Only
 `<out>/workspace` is shared with the host, mounted at `/work`. The model can
 clone a repository, check out the commit an issue names, install, build, and
 run the code.
 
 Command output is shown to the model but is not evidence. A file becomes
-citable when the host reads it from the workspace. The source name says what
-the file is:
+citable only after `read_sandbox_file` on a real path under `/work` (not a
+`source_id` or URL). The source name says what the file is:
 
 | Source name | Meaning |
 | --- | --- |
@@ -326,10 +326,22 @@ see `eval/README.md` and `eval/semantic_probe.py`.
 - **Sandbox provenance is self-reported.** The origin URL and commit in a source
   name come from git inside the container, which the model controls. The host
   does not clone again to confirm them.
+- **Sandbox paths are model-chosen.** `web_fetch` does not create `/work` files;
+  `source_id`s and URLs are not filesystem paths. The host returns structured
+  path errors with recovery hints, but models still sometimes guess paths or
+  pass a `source_id` to `read_sandbox_file`.
+- **Clone/inspect ≠ submitted findings.** With sandbox prompts that encourage
+  repository investigation, researchers often clone and register real files,
+  then still cite only web sources—or burn the turn budget rereading without
+  `submit`. Registered sandbox text does not auto-promote into findings.
 - **The sandbox is not a network boundary.** It reaches any host the machine
   can. `blocked` is applied to the command text only: it stops a plain
   `git clone` of a blocked name and nothing more determined. The workspace has
   no size limit.
+- **V3 supervisor finish is structural, not provenance-verified.**
+  `finish_campaign` checks shape; cross-run quote verification against
+  preserved sources is not done yet (planned V3-D). Researcher briefs drive
+  how deep code inspection goes; the supervisor does not run tools itself.
 - **GitHub and Stack Overflow search match all words.** A sentence-like query
   returns nothing. The tool description says so, and models still do it.
 - **`web` needs a running SearXNG.** If `SEARXNG_URL` is unset or the instance

@@ -49,11 +49,12 @@ def run(tmp_path, sandbox, steps, **kwargs):
 def test_a_workspace_file_becomes_a_citable_source(tmp_path):
     sandbox = FakeSandbox(tmp_path / "workspace")
     steps = [("bash", {"command": "git clone https://github.com/acme/codec repo"}),
-             ("read_file", {"path": "/work/repo/decode.c"}), cite("repo/decode.c")]  # fmt: skip
+             ("read_sandbox_file", {"path": "/work/repo/decode.c"}), cite("repo/decode.c")]  # fmt: skip
     result = run(tmp_path, sandbox, steps)
     ran, opened = tool_outputs(tmp_path)[:2]
     assert ran["output"] == "cloned" and ran["left"]["commands"] == 29
     assert opened["content"].splitlines()[1] == "2|     return n - 1;  /* drops the last frame */"
+    assert opened["source_type"] == "sandbox_file"
     assert result["evidence"][0]["url"] == "workspace:repo/decode.c"
     assert result["usage"]["commands"] == 1 and verify(tmp_path) == []
 
@@ -61,17 +62,39 @@ def test_a_workspace_file_becomes_a_citable_source(tmp_path):
 def test_a_file_in_a_git_checkout_is_named_by_origin_commit_and_path(tmp_path):
     name = "https://github.com/acme/codec@" + "a" * 40 + ":src/decode.c"
     sandbox = FakeSandbox(tmp_path / "workspace", git_name=name)
-    result = run(tmp_path, sandbox, [("read_file", {"path": "repo/decode.c"}), cite("x")])
+    result = run(tmp_path, sandbox, [("read_sandbox_file", {"path": "repo/decode.c"}), cite("x")])
     assert result["evidence"][0]["url"] == name
 
 
 @pytest.mark.parametrize("path", ["../result.json", "/etc/passwd", "repo", "repo/blob.bin"])
-def test_read_file_refuses_paths_outside_the_workspace_and_non_text(tmp_path, path):
+def test_read_sandbox_file_refuses_paths_outside_the_workspace_and_non_text(tmp_path, path):
     (tmp_path / "result.txt").write_text("outside")
     sandbox = FakeSandbox(tmp_path / "workspace")
     with pytest.raises(Exception, match="no accepted submission"):
-        run(tmp_path, sandbox, [("read_file", {"path": path})], max_turns=1)
-    assert not tool_outputs(tmp_path)[0]["ok"]
+        run(tmp_path, sandbox, [("read_sandbox_file", {"path": path})], max_turns=1)
+    out = tool_outputs(tmp_path)[0]
+    assert not out["ok"]
+    assert out.get("error") in {
+        "path_outside_work",
+        "file_missing",
+        "not_utf8_text",
+    }
+    assert "recovery" in out
+
+
+def test_read_sandbox_file_rejects_source_id_as_path(tmp_path):
+    sandbox = FakeSandbox(tmp_path / "workspace")
+    steps = [
+        ("read_sandbox_file", {"path": "/work/repo/decode.c"}),
+        ("read_sandbox_file", {"path": "src_000001"}),
+    ]
+    with pytest.raises(Exception, match="no accepted submission"):
+        run(tmp_path, sandbox, steps, max_turns=2)
+    opened, refused = tool_outputs(tmp_path)
+    assert opened["ok"] and opened["source_id"] == "src_000001"
+    assert refused["error"] == "not_a_sandbox_path"
+    assert "source ID" in refused["message"]
+    assert "recovery" in refused
 
 
 def test_blocked_names_and_the_command_budget_apply_to_bash(tmp_path):

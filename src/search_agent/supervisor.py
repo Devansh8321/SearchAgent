@@ -84,6 +84,10 @@ Call conduct_research with a narrow, answerable investigation. Communicate
 relevant prior leads, the precise gap, and what observations/quotes are needed.
 Nudge the researcher to search_evidence when old sources matter; ask for a
 fresh check when historical issue status or version information may be stale.
+When delegating investigation of a concrete software failure, consider
+requesting repository or implementation inspection if it would resolve
+important evidence gaps. Do not prescribe code inspection for questions
+that can be adequately answered through existing evidence.
 Never dictate the conclusion.
 
 REVIEW
@@ -93,6 +97,17 @@ specificity for a later verifier to be inventable. A failure may leave useful
 source leads; it is not automatically a reason to repeat the same query.
 Do not launch another run when READY already holds. Use search_campaign_evidence
 only when original passage text would materially improve the next decision.
+
+GROUNDED SYNTHESIS
+Prefer one concrete technical problem in an identifiable system,
+repository, or demonstrated shared mechanism. Preserve the product,
+version, environment, and failure conditions supported by each source.
+Evidence about one product does not establish the same behavior in
+another. Combine findings across systems only when the sources
+support that relationship, or explicitly preserve their distinct
+contexts without asserting a shared failure. Before finalizing, make
+sure each material claim is supported by evidence applicable to it.
+Narrow, qualify, or omit unsupported details rather than generalize.
 
 FINALIZE
 Finish when READY holds, or when the attempt budget is exhausted.
