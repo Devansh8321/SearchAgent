@@ -47,6 +47,11 @@ def assert_fresh_out_dir(out_dir: Path) -> None:
         raise FileExistsError(
             f"{out_dir} already holds sources/; use a new directory"
         )
+    provider = out_dir / "provider"
+    if provider.is_dir() and any(provider.iterdir()):
+        raise FileExistsError(
+            f"{out_dir} already holds provider/; use a new directory"
+        )
 
 
 def write_run_manifest(out_dir: Path, payload: dict[str, Any]) -> Path:

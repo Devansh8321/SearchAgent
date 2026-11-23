@@ -20,6 +20,7 @@ import jsonschema
 from .campaign import CampaignCatalog, numbered_passage
 from .embeddings import CachingEmbedder, Embedder, resolve_embedder
 from .evidence_retrieval import resolve_evidence_retrieval
+from .llm import chat_completions_create
 from .run_meta import assert_fresh_out_dir, new_run_id, utc_now, write_run_manifest
 from .signals import RunURLTracker
 from .sources import (
@@ -362,10 +363,31 @@ def _wanted_lines_for_passages(lines: list[str], passages: Sequence[str]) -> lis
 
 
 def _call_extractor(
-    client: Any, model: str, find: str, page: str, usage: dict[str, int]
+    client: Any,
+    model: str,
+    find: str,
+    page: str,
+    usage: dict[str, int],
+    *,
+    provider_log_dir: Path | None = None,
+    provider_log_prefix: str | None = None,
+    provider_log_turn: int | None = None,
 ) -> list[str]:
     body = page if len(page) <= EXTRACT_PAGE_CHARS else page[:EXTRACT_PAGE_CHARS] + "\n…"
-    response = client.chat.completions.create(
+    log_kwargs: dict[str, Any] = {}
+    if (
+        provider_log_dir is not None
+        and provider_log_prefix is not None
+        and provider_log_turn is not None
+    ):
+        log_kwargs = {
+            "provider_log_dir": provider_log_dir,
+            "provider_log_prefix": provider_log_prefix,
+            "provider_log_turn": provider_log_turn,
+            "provider_log_kind": "extract",
+        }
+    response = chat_completions_create(
+        client,
         model=model,
         messages=[
             {"role": "system", "content": EXTRACTOR_SYSTEM},
@@ -373,6 +395,7 @@ def _call_extractor(
         ],
         timeout=EXTRACT_TIMEOUT_SECONDS,
         temperature=0,
+        **log_kwargs,
     )
     if response.usage:
         usage["prompt_tokens"] += response.usage.prompt_tokens or 0
@@ -535,6 +558,7 @@ def research(
     campaigns_dir: Path | None = None,
     run_id: str | None = None,
     evidence_retrieval: str | None = None,
+    provider_log_prefix: str = "research01",
 ) -> dict[str, Any]:
     """Run one research task and write result.json, transcript.json and sources/ to out_dir.
 
@@ -556,6 +580,8 @@ def research(
     ``campaign_id`` enables ``search_evidence`` over prior runs attached to that
     campaign (catalog under ``campaigns_dir``, default ``./campaigns``).
     ``evidence_retrieval`` selects lexical | semantic | hybrid (host-only; default hybrid).
+    ``provider_log_prefix`` names provider turn logs under ``out_dir/provider``
+    (e.g. ``research01``); host campaign attempts pass ``researchNN``.
     """
     if purpose is not None and purpose not in PURPOSES:
         raise ValueError(f"unknown purpose {purpose!r}; expected one of {sorted(PURPOSES)}")
@@ -563,6 +589,14 @@ def research(
     out_dir = Path(out_dir)
     assert_fresh_out_dir(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
+    provider_log_dir = out_dir / "provider"
+    provider_log_dir.mkdir(parents=True, exist_ok=True)
+    provider_turn = 0
+
+    def next_provider_turn() -> int:
+        nonlocal provider_turn
+        provider_turn += 1
+        return provider_turn
     active_run_id = run_id or new_run_id()
     started_at = utc_now()
     if client is None:
@@ -827,7 +861,16 @@ def research(
                         if extract_fn is not None:
                             candidates = extract_fn(find, raw)
                         else:
-                            candidates = _call_extractor(client, model, find, raw, usage)
+                            candidates = _call_extractor(
+                                client,
+                                model,
+                                find,
+                                raw,
+                                usage,
+                                provider_log_dir=provider_log_dir,
+                                provider_log_prefix=provider_log_prefix,
+                                provider_log_turn=next_provider_turn(),
+                            )
                         kept = _filter_exact_passages(raw, candidates)
                         mapped = _wanted_lines_for_passages(lines, kept) if kept else []
                         if mapped:
@@ -861,7 +904,8 @@ def research(
     try:
         while result is None and usage["turns"] < max_turns:
             usage["turns"] += 1
-            response = client.chat.completions.create(
+            response = chat_completions_create(
+                client,
                 model=model,
                 messages=messages,
                 tools=_tools(
@@ -871,6 +915,10 @@ def research(
                     purpose=purpose,
                 ),
                 timeout=MODEL_TIMEOUT_SECONDS,
+                provider_log_dir=provider_log_dir,
+                provider_log_prefix=provider_log_prefix,
+                provider_log_turn=next_provider_turn(),
+                provider_log_kind="agent_turn",
             )
             if response.usage:
                 usage["prompt_tokens"] += response.usage.prompt_tokens

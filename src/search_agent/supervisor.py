@@ -30,6 +30,7 @@ from typing import Any, Callable
 import jsonschema
 
 from .agent import ResearchError
+from .llm import chat_completions_create
 
 ConductResearch = Callable[[str], dict[str, Any]]
 
@@ -292,10 +293,16 @@ def run_supervisor(
     max_research_runs: int = 4,
     max_supervisor_turns: int = 24,
     checkpoint_path: Path | None = None,
+    provider_log_dir: Path | None = None,
     search_evidence_fn: Callable[[str, int], list[dict[str, Any]]] | None = None,
     force_finish_on_budget: bool = True,
 ) -> dict[str, Any]:
-    """Run the supervisor loop. ``conduct_research`` is injected (mocked in V3-A)."""
+    """Run the supervisor loop. ``conduct_research`` is injected (mocked in V3-A).
+
+    Provider turn logs go under ``provider_log_dir`` as ``supervisor_TTTT.json``.
+    When omitted and ``checkpoint_path`` is set, defaults to
+    ``checkpoint_path.parent / "provider"``.
+    """
     state = SupervisorState(
         campaign_id=campaign_id,
         objective=objective,
@@ -311,6 +318,11 @@ def run_supervisor(
         state.attempts_used = int(prior.get("attempts_used") or 0)
         state.briefs = list(prior.get("briefs") or [])
         state.run_envelopes = list(prior.get("run_envelopes") or [])
+
+    if provider_log_dir is None and checkpoint_path is not None:
+        provider_log_dir = Path(checkpoint_path).parent / "provider"
+    elif provider_log_dir is not None:
+        provider_log_dir = Path(provider_log_dir)
 
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": SUPERVISOR_SYSTEM},
@@ -420,13 +432,24 @@ def run_supervisor(
                 "tools": supervisor_tools(),
                 "timeout": MODEL_TIMEOUT_SECONDS,
             }
+            if provider_log_dir is not None:
+                create_kwargs.update(
+                    {
+                        "provider_log_dir": provider_log_dir,
+                        "provider_log_prefix": "supervisor",
+                        "provider_log_turn": usage["turns"],
+                        "provider_log_kind": "agent_turn",
+                    }
+                )
             # Prefer provider-side serial tool calls when supported.
             try:
-                response = client.chat.completions.create(
-                    **create_kwargs, parallel_tool_calls=False
+                response = chat_completions_create(
+                    client, **create_kwargs, parallel_tool_calls=False
                 )
             except TypeError:
-                response = client.chat.completions.create(**create_kwargs)
+                # Drop parallel_tool_calls only; keep provider log kwargs.
+                create_kwargs.pop("parallel_tool_calls", None)
+                response = chat_completions_create(client, **create_kwargs)
             if response.usage:
                 usage["prompt_tokens"] += response.usage.prompt_tokens or 0
                 usage["completion_tokens"] += response.usage.completion_tokens or 0

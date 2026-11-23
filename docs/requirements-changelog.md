@@ -73,4 +73,8 @@ FTS tighten already landed in C3; no further FTS milestone in D unless eval show
 | **V3-B** | Done | Additive `purpose=evidence_collection`: dedicated prompt, `submit({findings})` only (empty allowed), host `build_run_outcome` adapter matching Slice A envelope. No `unresolved_questions`. V2 `task_seed` unchanged. |
 | **V3-C** | Done | Host `make_conduct_research` awaits real evidence_collection runs, auto-attaches sources, returns Slice A handoff; catalog-backed `search_campaign_evidence`; at most one `conduct_research` per supervisor turn (`parallel_tool_calls=False` + host guard). |
 
+Hardening (post V3-C smoke): shared `llm.chat_completions_create` adds light inter-call pacing (`LLM_MIN_INTERVAL_SEC`, default 0.5s) and exponential 429 backoff (`LLM_MAX_RETRIES`, default 4) for supervisor + researcher chat calls.
+
+Provider turn logs: each successful logical `chat.completions.create` writes one JSON file with full request (including `tools` schemas), response message/usage, and any 429 retry metadata. Researchers: `runs/<run_id>/provider/researchNN_TTTT.json` (host attempt index; standalone default `research01`). Supervisor: `results/<campaign_id>/provider/supervisor_TTTT.json` (beside checkpoint). Numbering is contiguous across agent-loop and extractor calls for a research invocation; retries do not create extra files.
+
 V3-D (cross-run finish verification, stronger resume/failure policy, eval gate) is not started.

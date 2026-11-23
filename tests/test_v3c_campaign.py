@@ -473,3 +473,102 @@ def test_v3c_rejects_second_conduct_research_in_same_turn(tmp_path: Path):
         for m in tool_msgs
     )
     assert out["result"]["status"] == "ready"
+
+
+def test_host_provider_log_prefixes_increment(tmp_path: Path, monkeypatch):
+    """Host passes research01, research02, … into successive research() calls."""
+    prefixes: list[str] = []
+
+    def fake_research(brief, **kwargs):
+        prefixes.append(kwargs.get("provider_log_prefix", ""))
+        run_id = kwargs["run_id"]
+        out_dir = Path(kwargs["out_dir"])
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "run.json").write_text(
+            json.dumps({"run_id": run_id, "outcome": "seed_accepted"})
+        )
+        return {
+            "task": brief,
+            "purpose": "evidence_collection",
+            "findings": [],
+            "model": "fake",
+            "run_id": run_id,
+        }
+
+    monkeypatch.setattr("search_agent.host.research", fake_research)
+    conduct = make_conduct_research(
+        campaign_id="pfx",
+        campaigns_dir=tmp_path / "campaigns",
+        runs_dir=tmp_path / "runs",
+        model="fake",
+        client=ScriptedModel([]),
+        research_kwargs={"auto_embedder": False},
+    )
+    conduct("first brief")
+    conduct("second brief")
+    assert prefixes == ["research01", "research02"]
+
+
+def test_supervisor_writes_provider_logs_beside_checkpoint(tmp_path: Path):
+    checkpoint = tmp_path / "results" / "camp" / "checkpoint.json"
+    calls = {"n": 0}
+
+    def mock_conduct(brief: str):
+        calls["n"] += 1
+        return {
+            "run_id": f"run-{calls['n']}",
+            "status": "ok",
+            "brief": brief,
+            "findings": [],
+            "sources_fetched": [],
+            "usage": {},
+        }
+
+    class FinishThenStop:
+        def __init__(self):
+            self.chat = SimpleNamespace(
+                completions=SimpleNamespace(create=self.create)
+            )
+            self._done = False
+
+        def create(self, **kwargs):
+            if not self._done:
+                self._done = True
+                return _completion_multi(
+                    [
+                        (
+                            "finish_campaign",
+                            {
+                                **FINISH_READY,
+                                "rationale": "enough already",
+                            },
+                        )
+                    ]
+                )
+            return _completion_multi(
+                [
+                    (
+                        "finish_campaign",
+                        {**FINISH_READY, "rationale": "retry"},
+                    )
+                ]
+            )
+
+    out = run_supervisor(
+        "obj",
+        campaign_id="camp",
+        model="fake",
+        client=FinishThenStop(),
+        conduct_research=mock_conduct,
+        checkpoint_path=checkpoint,
+        max_research_runs=2,
+    )
+    assert out["result"]["status"] == "ready"
+    log_dir = checkpoint.parent / "provider"
+    logs = sorted(log_dir.glob("supervisor_*.json"))
+    assert logs
+    assert logs[0].name == "supervisor_0001.json"
+    payload = json.loads(logs[0].read_text())
+    assert payload["prefix"] == "supervisor"
+    assert payload["turn"] == 1
+    assert "tools" in payload["request"]

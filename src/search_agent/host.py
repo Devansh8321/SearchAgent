@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Callable
 
@@ -12,6 +13,7 @@ from .embeddings import Embedder
 from .evidence_retrieval import EvidenceRetrievalMode, resolve_evidence_retrieval
 from .outcome import build_run_outcome
 from .run_meta import new_run_id
+from .sandbox import DEFAULT_IMAGE, Sandbox
 from .sources import SourceError
 
 _log = logging.getLogger(__name__)
@@ -28,34 +30,55 @@ def make_conduct_research(
     model: str,
     client: Any,
     research_kwargs: dict[str, Any] | None = None,
+    use_sandbox: bool = False,
+    sandbox_image: str = DEFAULT_IMAGE,
 ) -> ConductResearch:
     """Build an awaited conduct_research callback for ``run_supervisor``.
 
     Host fixes campaign identity and directories. The supervisor supplies only ``brief``.
     Budget counters are applied by ``run_supervisor`` after this returns — do not add them here.
+
+    When ``use_sandbox`` is true, each research run gets its own Docker sandbox under
+    ``<run_out>/workspace`` (bash + read_file), torn down when that run ends.
     """
     campaigns_dir = Path(campaigns_dir)
     runs_dir = Path(runs_dir)
     kwargs = dict(research_kwargs or {})
+    if "sandbox" in kwargs:
+        raise ValueError(
+            "pass use_sandbox=True to make_conduct_research; do not put sandbox in research_kwargs"
+        )
+    research_attempt = 0
 
     def conduct(brief: str) -> dict[str, Any]:
+        nonlocal research_attempt
+        research_attempt += 1
+        provider_log_prefix = f"research{research_attempt:02d}"
         run_id = new_run_id()
         out_dir = runs_dir / run_id
         catalog = CampaignCatalog(campaigns_dir)
         catalog.create_campaign(campaign_id)
         try:
             try:
-                result = research(
-                    brief,
-                    out_dir=out_dir,
-                    model=model,
-                    client=client,
-                    purpose="evidence_collection",
-                    campaign_id=campaign_id,
-                    campaigns_dir=campaigns_dir,
-                    run_id=run_id,
-                    **kwargs,
-                )
+                with ExitStack() as stack:
+                    sandbox = None
+                    if use_sandbox:
+                        sandbox = stack.enter_context(
+                            Sandbox(out_dir / "workspace", sandbox_image)
+                        )
+                    result = research(
+                        brief,
+                        out_dir=out_dir,
+                        model=model,
+                        client=client,
+                        purpose="evidence_collection",
+                        campaign_id=campaign_id,
+                        campaigns_dir=campaigns_dir,
+                        run_id=run_id,
+                        sandbox=sandbox,
+                        **kwargs,
+                        provider_log_prefix=provider_log_prefix,
+                    )
                 _attach_if_possible(catalog, campaign_id, run_id, out_dir)
                 return build_run_outcome(
                     brief=brief, run_id=run_id, out_dir=out_dir, result=result

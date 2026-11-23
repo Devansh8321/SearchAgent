@@ -26,6 +26,14 @@ def test_assert_fresh_rejects_transcript(tmp_path: Path):
         assert_fresh_out_dir(tmp_path)
 
 
+def test_assert_fresh_rejects_provider_logs(tmp_path: Path):
+    provider = tmp_path / "provider"
+    provider.mkdir()
+    (provider / "research01_0001.json").write_text("{}")
+    with pytest.raises(FileExistsError, match="provider"):
+        assert_fresh_out_dir(tmp_path)
+
+
 def test_successful_run_writes_run_manifest(tmp_path: Path):
     result = run(tmp_path, [("web_fetch", {"url": "https://example.org/walformat"}), submit()])
     meta = load_run_manifest(tmp_path)

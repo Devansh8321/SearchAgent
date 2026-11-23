@@ -699,3 +699,26 @@ def test_direct_web_fetch_then_search_sets_fetched_not_seen(tmp_path):
     signals = tool_outputs(tmp_path)[1]["results"][0]["signals"]
     assert signals["already_fetched"] is True
     assert signals["seen_before"] is False
+
+
+def test_research_writes_provider_turn_logs(tmp_path: Path):
+    run(
+        tmp_path,
+        [
+            ("web_fetch", {"url": URL}),
+            submit(),
+        ],
+        provider_log_prefix="research03",
+        auto_embedder=False,
+    )
+    logs = sorted((tmp_path / "provider").glob("research03_*.json"))
+    assert logs
+    assert logs[0].name == "research03_0001.json"
+    payload = json.loads(logs[0].read_text())
+    assert payload["kind"] == "agent_turn"
+    assert payload["prefix"] == "research03"
+    assert payload["turn"] == 1
+    assert "tools" in payload["request"]
+    assert isinstance(payload["request"]["tools"], list)
+    assert payload["request"]["tools"]
+    assert payload["response"]["message"] is not None
