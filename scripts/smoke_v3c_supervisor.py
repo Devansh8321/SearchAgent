@@ -1,4 +1,4 @@
-"""Live V3-C supervisor smoke: two mid-width campaign charters."""
+"""Live V3-C supervisor smoke against eval/campaigns/v3_smoke charters."""
 
 from __future__ import annotations
 
@@ -22,14 +22,13 @@ from search_agent.host import (  # noqa: E402
 )
 from search_agent.supervisor import run_supervisor  # noqa: E402
 
+OBJECTIVES = ROOT / "eval" / "campaigns" / "v3_smoke"
+
+# Which charters to run this smoke (paths relative to OBJECTIVES).
 CAMPAIGNS = [
     {
         "campaign_id": "v3c-db-storage-5-sandbox-r4",
-        "objective": (
-            "Find a constructible technical problem in database storage and write-ahead / "
-            "durability mechanics — for example how durable writes are recorded, recovered, "
-            "checkpointed, or verified. Not limited to one product."
-        ),
+        "objective_file": "01-db-storage.md",
         "use_sandbox": True,
     },
 ]
@@ -48,11 +47,14 @@ def main() -> None:
     client = OpenAI()
     print(f"model={model}")
     print(f"out={base}")
+    print(f"objectives={OBJECTIVES}")
 
     for spec in CAMPAIGNS:
         cid = spec["campaign_id"]
+        objective = (OBJECTIVES / spec["objective_file"]).read_text().strip()
         print(f"\n=== {cid} ===")
-        print(spec["objective"][:120] + "...")
+        print(f"from {spec['objective_file']}")
+        print(objective[:120] + "...")
         conduct = make_conduct_research(
             campaign_id=cid,
             campaigns_dir=campaigns_dir,
@@ -74,7 +76,7 @@ def main() -> None:
             mode="lexical",
         )
         result = run_supervisor(
-            spec["objective"],
+            objective,
             campaign_id=cid,
             model=model,
             client=client,

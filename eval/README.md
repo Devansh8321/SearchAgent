@@ -4,6 +4,13 @@
 
 See [`briefs/`](briefs/) and [`R19_seed_quality_rubric.md`](R19_seed_quality_rubric.md).
 
+## V3 supervisor smoke campaigns
+
+Mid-width campaign objectives for live supervisor smokes live under
+[`campaigns/v3_smoke/`](campaigns/v3_smoke/) (one file per charter). Bookkeeping
+and smoke inputs — not a scored harness yet. Driver:
+`scripts/smoke_v3c_supervisor.py`.
+
 ## Semantic probe (BGE-M3 signal inspection)
 
 ### Why ~20–30 cases across domains?
