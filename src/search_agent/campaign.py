@@ -431,6 +431,106 @@ class CampaignCatalog:
         ).fetchall()
         return [dict(row) for row in rows]
 
+    def list_indexed_source_inventory(
+        self,
+        campaign_id: str,
+        *,
+        max_rows: int = 20,
+        exclude_run_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Compact title inventory of distinct indexed source occurrences.
+
+        Reads optional ``title`` from each run's ``sources/index.jsonl`` via
+        host-known out_dir paths. Falls back to URL/origin labels. No passage
+        bodies. Returns ``{rows, shown, total, text}``.
+        """
+        cid = campaign_id.strip()
+        max_rows = max(1, min(int(max_rows), 50))
+        rows = self._conn.execute(
+            """
+            SELECT DISTINCT o.run_id AS run_id,
+                            o.source_id AS source_id,
+                            o.origin_url AS origin_url,
+                            o.content_sha256 AS content_sha256,
+                            r.out_dir AS out_dir
+            FROM source_occurrences o
+            JOIN passages p
+              ON p.run_id = o.run_id AND p.source_id = o.source_id
+            JOIN runs r ON r.run_id = o.run_id
+            WHERE p.campaign_id = ?
+            ORDER BY o.run_id, o.source_id
+            """,
+            (cid,),
+        ).fetchall()
+        title_cache: dict[tuple[str, str], str] = {}
+        entries: list[dict[str, str]] = []
+        seen_keys: set[str] = set()
+        for row in rows:
+            run_id = str(row["run_id"])
+            if exclude_run_id and run_id == exclude_run_id:
+                continue
+            source_id = str(row["source_id"])
+            origin = str(row["origin_url"] or "")
+            sha = str(row["content_sha256"] or "")
+            dedupe = f"{run_id}\0{sha or origin}"
+            if dedupe in seen_keys:
+                continue
+            seen_keys.add(dedupe)
+            title = title_cache.get((run_id, source_id), "")
+            if not title:
+                title = self._title_from_run_index(
+                    Path(row["out_dir"]), source_id, fallback=origin or source_id
+                )
+                title_cache[(run_id, source_id)] = title
+            entries.append(
+                {
+                    "run_id": run_id,
+                    "source_id": source_id,
+                    "title": title,
+                    "url": origin,
+                }
+            )
+        total = len(entries)
+        shown = entries[:max_rows]
+        lines = ["Searchable historical library (use search_evidence; not citable as-is):"]
+        by_run: dict[str, list[dict[str, str]]] = {}
+        for item in shown:
+            by_run.setdefault(item["run_id"], []).append(item)
+        if not shown:
+            lines.append("  (empty)")
+        else:
+            for run_id, items in by_run.items():
+                lines.append(f"  {run_id}:")
+                for item in items:
+                    lines.append(f"    - {item['title']}")
+            if total > len(shown):
+                lines.append(f"  Showing {len(shown)} of {total} indexed source occurrences.")
+            else:
+                lines.append(f"  Showing {len(shown)} of {total} indexed source occurrences.")
+        text = "\n".join(lines)
+        if len(text) > 2000:
+            text = text[:1999].rstrip() + "…"
+        return {"rows": shown, "shown": len(shown), "total": total, "text": text}
+
+    def _title_from_run_index(self, out_dir: Path, source_id: str, *, fallback: str) -> str:
+        index_path = Path(out_dir) / "sources" / "index.jsonl"
+        if not index_path.is_file():
+            return fallback
+        try:
+            for line in index_path.read_text().splitlines():
+                if not line.strip():
+                    continue
+                record = json.loads(line)
+                if str(record.get("source_id") or "") != source_id:
+                    continue
+                title = record.get("title")
+                if isinstance(title, str) and title.strip():
+                    return title.strip()
+                return str(record.get("url") or fallback)
+        except (OSError, json.JSONDecodeError):
+            return fallback
+        return fallback
+
     def rebuild_semantic_index(
         self,
         campaign_id: str,

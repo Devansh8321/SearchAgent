@@ -173,11 +173,21 @@ def make_conduct_research(
         attempts_max = int(kickoff.get("attempts_max") or 0) or 1
         campaign_context_arg = None
         if planner_charter is not None:
+            inventory_text = kickoff.get("source_inventory_text")
+            if inventory_text is None:
+                try:
+                    inv = catalog.list_indexed_source_inventory(
+                        campaign_id, max_rows=20
+                    )
+                    inventory_text = inv.get("text") or ""
+                except Exception as exc:
+                    _log.warning("source inventory failed for %s: %s", campaign_id, exc)
+                    inventory_text = None
             campaign_context_arg = format_campaign_context(
                 attempts_used=attempts_used,
                 attempts_max=attempts_max,
                 prior_envelopes=list(kickoff.get("prior_envelopes") or []),
-                source_inventory_text=kickoff.get("source_inventory_text"),
+                source_inventory_text=inventory_text,
                 library_attached=bool(kickoff.get("library_attached", True)),
             )
         try:

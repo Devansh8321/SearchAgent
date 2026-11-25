@@ -30,6 +30,9 @@ import httpx
 MAX_BYTES = 16 * 1024**2
 USER_AGENT = "search-agent/0.1 (+research)"
 SEARCH_SOURCES = ("web", "github_issues", "stackoverflow", "academic")
+TITLE_MAX_CHARS = 120
+_TITLE_TAG = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+_MD_HEADING = re.compile(r"^\s{0,3}#{1,3}\s+(.+)$", re.MULTILINE)
 GITHUB_API = "https://api.github.com"
 STACK_API = "https://api.stackexchange.com/2.3"
 OPENALEX_API = "https://api.openalex.org/works"
@@ -449,6 +452,47 @@ def _normalize_origin_url(url: str) -> str:
     return urlunsplit((scheme, netloc, path, query, ""))
 
 
+def _scrub_title(value: str) -> str:
+    cleaned = "".join(ch for ch in value if ch == " " or (ord(ch) >= 32 and ch not in "\n\r\t"))
+    cleaned = " ".join(cleaned.split())
+    if len(cleaned) <= TITLE_MAX_CHARS:
+        return cleaned
+    return cleaned[: TITLE_MAX_CHARS - 1].rstrip() + "…"
+
+
+def derive_source_title(
+    text: str,
+    *,
+    kind: str = "web_fetch",
+    url: str = "",
+    origin: str = "",
+) -> str:
+    """Best-effort navigation label without a model call (not an authoritative claim)."""
+    match = _TITLE_TAG.search(text or "")
+    if match:
+        candidate = html.unescape(match.group(1))
+        if candidate.strip():
+            return _scrub_title(candidate)
+    md = _MD_HEADING.search(text or "")
+    if md and md.group(1).strip():
+        return _scrub_title(md.group(1))
+    for line in (text or "").splitlines()[:40]:
+        stripped = line.strip()
+        if 12 <= len(stripped) <= 160 and not stripped.startswith("<"):
+            return _scrub_title(stripped)
+    label = (url or origin or "").strip()
+    if kind == "read_file" and label:
+        # Prefer path tail for git/workspace origins.
+        tail = label.rsplit(":", 1)[-1] if ":" in label else label
+        tail = tail.rstrip("/").rsplit("/", 1)[-1] or tail
+        return _scrub_title(tail or label)
+    if label:
+        path = urlparse(label).path.rstrip("/")
+        tail = path.rsplit("/", 1)[-1] if path else label
+        return _scrub_title(tail or label)
+    return "untitled-source"
+
+
 class SourceStore:
     """Append-only store: content-addressed text files plus per-origin occurrence records.
 
@@ -475,12 +519,14 @@ class SourceStore:
         origin: str | None = None,
         fetched_at: str | None = None,
         imported_from: dict[str, str] | None = None,
+        title: str | None = None,
     ) -> dict[str, Any]:
         """Register extracted text under a source occurrence.
 
         Web fetches pass ``requested_url`` / ``final_url``. Sandbox files pass ``origin``
         (git ``remote@commit:path`` or ``workspace:…``) with ``kind="read_file"``.
         Historical imports may pass ``fetched_at`` (original capture) and ``imported_from``.
+        Optional ``title`` is a best-effort navigation label written into index.jsonl.
         """
         if kind not in {"web_fetch", "read_file"}:
             raise ValueError(f"unknown source kind {kind!r}")
@@ -533,10 +579,19 @@ class SourceStore:
         source_id = f"src_{self._next_id:06d}"
         self._next_id += 1
         capture = fetched_at or datetime.now(UTC).isoformat(timespec="seconds")
+        label_title = _scrub_title(title) if isinstance(title, str) and title.strip() else ""
+        if not label_title:
+            label_title = derive_source_title(
+                text,
+                kind=kind,
+                url=str(record_base.get("url") or ""),
+                origin=str(origin or record_base.get("url") or ""),
+            )
         record: dict[str, Any] = {
             "source_id": source_id,
             **record_base,
             "fetched_at": capture,
+            "title": label_title,
         }
         if imported_from and lineage_key is not None:
             record["imported_from"] = {
@@ -583,6 +638,8 @@ class SourceStore:
         origin_run = str(snapshot.get("run_id") or "")
         origin_src = str(snapshot.get("source_id") or "")
         imported_from = {"run_id": origin_run, "source_id": origin_src} if origin_run else None
+        title = snapshot.get("title")
+        title_arg = str(title) if isinstance(title, str) and title.strip() else None
         if kind == "read_file":
             return self.add(
                 text,
@@ -590,6 +647,7 @@ class SourceStore:
                 origin=str(snapshot.get("url") or snapshot.get("origin_url") or ""),
                 fetched_at=str(snapshot.get("captured_at") or snapshot.get("fetched_at") or ""),
                 imported_from=imported_from,
+                title=title_arg,
             )
         return self.add(
             text,
@@ -598,6 +656,7 @@ class SourceStore:
             final_url=str(snapshot.get("final_url") or snapshot.get("url") or ""),
             fetched_at=str(snapshot.get("captured_at") or snapshot.get("fetched_at") or ""),
             imported_from=imported_from,
+            title=title_arg,
         )
 
 

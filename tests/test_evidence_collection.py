@@ -71,13 +71,15 @@ def run_evidence(tmp_path: Path, steps, **kwargs):
 
 def test_v2_task_seed_prompt_unchanged():
     assert "MISSION: You are the evidence-gathering research stage" in SEED_SYSTEM
-    assert "evidence collector" in EVIDENCE_SYSTEM
+    assert "technical research subagent" in EVIDENCE_SYSTEM
     assert SEED_SYSTEM != EVIDENCE_SYSTEM
 
 
 def test_evidence_system_requires_contiguous_verbatim_quotes():
-    assert "SUBMISSION" in EVIDENCE_SYSTEM
+    assert "RETURN" in EVIDENCE_SYSTEM
     assert "investigation_summary" in EVIDENCE_SYSTEM
+    assert "CONTINUITY" in EVIDENCE_SYSTEM
+    assert "search_evidence" in EVIDENCE_SYSTEM
     assert "16–1000 characters" in EVIDENCE_SYSTEM
     assert "Do not concatenate distant passages" in EVIDENCE_SYSTEM
     assert "Do not resubmit the same rejected" in EVIDENCE_SYSTEM
@@ -92,8 +94,9 @@ def test_sandbox_system_teaches_proactive_repo_investigation():
     assert "Source IDs are not filesystem paths" in SANDBOX_SYSTEM
     assert "do not clone repositories without a research purpose" in SANDBOX_SYSTEM
     assert "Example investigation" in SANDBOX_SYSTEM
-    assert "implementation-level" in EVIDENCE_SYSTEM
-    assert "not merely a fallback when documentation is" in EVIDENCE_SYSTEM
+    assert "Inspect source\ncode when it would clarify" in EVIDENCE_SYSTEM or (
+        "Inspect source code when it would clarify" in EVIDENCE_SYSTEM
+    )
 
 
 def test_sandbox_tool_descriptions_ground_paths_and_citations():
@@ -211,7 +214,7 @@ def test_evidence_collection_accepts_finding_with_quote(tmp_path: Path):
     meta = json.loads((tmp_path / "run.json").read_text())
     assert meta["outcome"] == "findings_accepted"
     messages = json.loads((tmp_path / "transcript.json").read_text())
-    assert messages[0]["content"].startswith("ROLE\nYou are one bounded evidence collector")
+    assert messages[0]["content"].startswith("ROLE\nYou are a technical research subagent")
 
 
 def test_evidence_collection_rejects_bad_quote(tmp_path: Path):

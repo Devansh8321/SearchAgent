@@ -16,8 +16,12 @@ from search_agent.supervisor import SUPERVISOR_SYSTEM, run_supervisor, superviso
 def test_supervisor_system_requires_grounded_synthesis():
     assert "GROUNDED SYNTHESIS" in SUPERVISOR_SYSTEM
     assert "Evidence about one product does not establish the same behavior" in SUPERVISOR_SYSTEM
-    assert "requesting repository or implementation inspection" in SUPERVISOR_SYSTEM
-    assert "Do not prescribe code inspection" in SUPERVISOR_SYSTEM
+    assert "DELEGATION AND REVIEW" in SUPERVISOR_SYSTEM
+    assert "Seek repository\ninspection or bounded probes" in SUPERVISOR_SYSTEM or (
+        "Seek repository inspection or bounded probes" in SUPERVISOR_SYSTEM
+    )
+    assert "COMPLETION" in SUPERVISOR_SYSTEM
+    assert "Author Agent" in SUPERVISOR_SYSTEM
 
 
 def _completion(name: str, args: dict):
