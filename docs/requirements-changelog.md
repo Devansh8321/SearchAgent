@@ -83,4 +83,14 @@ Tool-boundary recovery: model-facing reader renamed to `read_sandbox_file` (stor
 
 Proactive repo investigation: `SANDBOX_SYSTEM` positively encourages clone/inspect when source would resolve uncertainty (keeps “no clone without research purpose” + path/source_id boundary + one short workflow example). `EVIDENCE_SYSTEM` METHOD states implementation-level evidence is a valuable method, not a docs fallback. Supervisor DELEGATION may request repository/implementation inspection for concrete software failures when that closes a gap; still must not prescribe code inspection when existing evidence suffices.
 
-V3-D (cross-run finish verification, stronger resume/failure policy, eval gate) is not started.
+## V4 — planner contracts (provisional local handoff)
+
+| Increment | Status | Change |
+|---|---|---|
+| **V4-A** | Done | Condensed Issue #1 `planner_brief` intake beside legacy string objectives; `investigation_summary` required on evidence_collection submit/handoff; host kickoff stubs for charter. |
+| **V4-B** | Done | Optional source `title` in `index.jsonl`; campaign title inventory in researcher kickoff; supervisor/researcher prompts for charter-driven iterative investigation + historical reuse. |
+| **V4-C** | Done | Provisional finish fields (`requirement_coverage`, `materials`, `construction_direction`); READY gates; cross-run citation checks via campaign catalog; same-turn finish+conduct guard; last-attempt READY allowed; `scripts/smoke_v4_supervisor.py`. |
+
+**Provisional / deferred:** full Pi Author seed schema, `/research` artifacts + inspection manifests, cross-execution diversity ledger, Pi harness migration. Output is a local construction-oriented handoff, not HQ `submit_task` QC acceptance.
+
+V3-D gap (cross-run finish quote verification) is closed inside V4-C for planner-mode campaigns when `campaigns_dir` is supplied.

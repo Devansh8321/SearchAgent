@@ -50,8 +50,8 @@ def test_planner_brief_rejects_missing_domain():
         validate_planner_brief(bad)
 
 
-def _finish_payload():
-    return {
+def _finish_payload(*, planner: bool = False):
+    base = {
         "seed": {"domain": "ml_training", "problem": "A concrete VPP lifecycle defect."},
         "evidence": [],
         "status": "incomplete_budget",
@@ -59,6 +59,60 @@ def _finish_payload():
         "open_gaps": ["Need more evidence"],
         "rationale": "Budget smoke",
     }
+    if not planner:
+        return base
+    coverage = []
+    for i, _ in enumerate(SAMPLE_CHARTER["required_mechanisms"]):
+        coverage.append(
+            {
+                "requirement_ref": f"required_mechanisms[{i}]",
+                "status": "partial",
+                "assessment": "incomplete",
+                "evidence_indices": [],
+            }
+        )
+    for i, _ in enumerate(SAMPLE_CHARTER["research_questions"]):
+        coverage.append(
+            {
+                "requirement_ref": f"research_questions[{i}]",
+                "status": "not_established",
+                "assessment": "incomplete",
+                "evidence_indices": [],
+            }
+        )
+    for i, _ in enumerate(SAMPLE_CHARTER["requested_materials"]):
+        coverage.append(
+            {
+                "requirement_ref": f"requested_materials[{i}]",
+                "status": "not_established",
+                "assessment": "incomplete",
+                "evidence_indices": [],
+            }
+        )
+    for key in SAMPLE_CHARTER["constraints"]:
+        coverage.append(
+            {
+                "requirement_ref": f"constraints.{key}",
+                "status": "supported",
+                "assessment": "supplied",
+                "evidence_indices": [],
+            }
+        )
+    base.update(
+        {
+            "requirement_coverage": coverage,
+            "materials": [],
+            "construction_direction": {
+                "professional_goal": "",
+                "initial_state": "",
+                "difficulty_crux": "",
+                "intended_work": [],
+                "completion_evidence": [],
+                "feasibility": "incomplete",
+            },
+        }
+    )
+    return base
 
 
 class ScriptedSupervisor:
@@ -188,7 +242,7 @@ def test_run_supervisor_charter_mode_persists_and_opens_with_charter(tmp_path: P
     client = ScriptedSupervisor(
         [
             ("conduct_research", {"brief": "inspect VPP scheduling"}),
-            ("finish_campaign", _finish_payload()),
+            ("finish_campaign", _finish_payload(planner=True)),
         ]
     )
     out = run_supervisor(

@@ -685,10 +685,37 @@ def verify(out_dir: Path) -> list[str]:
     """Re-check a saved result against its saved sources. Empty list means it holds."""
     try:
         result = json.loads((out_dir / "result.json").read_text())
-        records = {item["source_id"]: item for item in result["evidence"]}
-        errors = check_evidence(result["evidence"], records, out_dir / "sources")[1]
+        items = result.get("findings")
+        if items is None:
+            items = result.get("evidence")
+        if not isinstance(items, list):
+            return ["result.json missing findings or evidence list"]
+        if not items:
+            return []
+        # Prefer trusted index records over model-supplied metadata.
+        records: dict[str, dict[str, str]] = {}
+        index_path = Path(out_dir) / "sources" / "index.jsonl"
+        if index_path.is_file():
+            for line in index_path.read_text().splitlines():
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                sid = str(rec.get("source_id") or "")
+                if sid:
+                    records[sid] = {
+                        "source_id": sid,
+                        "url": str(rec.get("url") or ""),
+                        "sha256": str(rec.get("sha256") or ""),
+                    }
+        if not records:
+            records = {
+                item["source_id"]: item
+                for item in items
+                if isinstance(item, dict) and item.get("source_id")
+            }
+        errors = check_evidence(items, records, Path(out_dir) / "sources")[1]
         return [_format_evidence_error(error) for error in errors]
-    except (SourceError, OSError) as exc:
+    except (SourceError, OSError, json.JSONDecodeError, KeyError) as exc:
         return [str(exc)]
 
 

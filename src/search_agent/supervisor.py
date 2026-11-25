@@ -27,13 +27,20 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
-import jsonschema
-
 from .agent import ResearchError
+from .finish import (
+    FINISH_SCHEMA_LEGACY,
+    finish_schema_for_mode,
+    validate_finish_payload,
+    verify_cross_run_citations,
+)
 from .llm import chat_completions_create
 from .planner import validate_planner_brief
 
 ConductResearch = Callable[[str], dict[str, Any]]
+
+# Back-compat alias for imports/tests that still reference FINISH_SCHEMA.
+FINISH_SCHEMA = FINISH_SCHEMA_LEGACY
 
 SUPERVISOR_SYSTEM = """ROLE
 You direct a research campaign for a downstream terminal-task Author Agent.
@@ -109,45 +116,6 @@ otherwise use incomplete_budget or blocked as appropriate. Never invent
 missing facts. Confidence is qualitative sufficiency, not a probability.
 """
 
-# Schema accepted by finish_campaign in V3-A (structural only; not provenance-verified).
-FINISH_SCHEMA: dict[str, Any] = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["seed", "evidence", "status", "confidence", "open_gaps", "rationale"],
-    "properties": {
-        "seed": {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["domain", "problem"],
-            "properties": {
-                "domain": {"type": "string"},
-                "problem": {"type": "string"},
-            },
-        },
-        "evidence": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "additionalProperties": False,
-                "required": ["claim", "run_id", "source_id", "quote"],
-                "properties": {
-                    "claim": {"type": "string"},
-                    "run_id": {"type": "string"},
-                    "source_id": {"type": "string"},
-                    "quote": {"type": "string"},
-                },
-            },
-        },
-        "status": {
-            "type": "string",
-            "enum": ["ready", "incomplete_budget", "blocked"],
-        },
-        "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
-        "open_gaps": {"type": "array", "items": {"type": "string"}},
-        "rationale": {"type": "string"},
-    },
-}
-
 MODEL_TIMEOUT_SECONDS = 120
 
 
@@ -162,17 +130,37 @@ def _tool(name: str, description: str, properties: dict[str, Any], required: lis
     }
 
 
-def supervisor_tools() -> list[dict[str, Any]]:
-    """Initial V3 surface: three tools. No inspect_campaign / polling tools."""
+def supervisor_tools(*, mode: str = "legacy") -> list[dict[str, Any]]:
+    """Three tools. Finish parameters follow legacy or provisional V4 schema."""
+    schema = finish_schema_for_mode(mode)
+    finish_props = {
+        key: schema["properties"][key] for key in schema["required"] if key in schema["properties"]
+    }
+    finish_desc = (
+        "Submit the supervisor-authored final research handoff using evidence across "
+        "research runs. Include domain/problem, cited evidence, status, confidence and "
+        "open_gaps."
+    )
+    if mode == "planner":
+        finish_desc += (
+            " Also include requirement_coverage, materials, and construction_direction. "
+            "Use ready only when mandatory mechanisms/constraints are supported and at "
+            "least one primary material is referenced; otherwise incomplete_budget or "
+            "blocked. Never invent missing technical facts."
+        )
+    else:
+        finish_desc += (
+            " Use ready when READY; incomplete_budget at the attempt ceiling; blocked when "
+            "further progress is obstructed. Never invent missing technical facts."
+        )
     return [
         _tool(
             "conduct_research",
             "Run one bounded evidence-collection investigation for the current campaign. "
             "Supply a focused brief: what needs evidence, relevant prior findings, and "
-            "which uncertainties to resolve. Returns verified findings or a structured "
-            "failure, plus remaining research budget. Nudge historical search_evidence "
-            "in the brief when prior campaign sources matter; do not assume they are "
-            "current.",
+            "which uncertainties to resolve. Returns verified findings, investigation_"
+            "summary or a structured failure, plus remaining research budget. Nudge "
+            "historical search_evidence in the brief when prior campaign sources matter.",
             {"brief": {"type": "string"}},
             ["brief"],
         ),
@@ -191,20 +179,9 @@ def supervisor_tools() -> list[dict[str, Any]]:
         ),
         _tool(
             "finish_campaign",
-            "Submit the supervisor-authored final task seed using evidence across research "
-            "runs. Produce domain + substantial problem, cite claims with run/source/"
-            "quote, and report status, confidence and open_gaps. Use ready when READY; "
-            "incomplete_budget at the attempt ceiling; blocked when further progress is "
-            "obstructed. Never invent missing technical facts.",
-            {
-                "seed": FINISH_SCHEMA["properties"]["seed"],
-                "evidence": FINISH_SCHEMA["properties"]["evidence"],
-                "status": FINISH_SCHEMA["properties"]["status"],
-                "confidence": FINISH_SCHEMA["properties"]["confidence"],
-                "open_gaps": FINISH_SCHEMA["properties"]["open_gaps"],
-                "rationale": {"type": "string"},
-            },
-            ["seed", "evidence", "status", "confidence", "open_gaps", "rationale"],
+            finish_desc,
+            finish_props,
+            list(schema["required"]),
         ),
     ]
 
@@ -319,6 +296,7 @@ def run_supervisor(
     provider_log_dir: Path | None = None,
     search_evidence_fn: Callable[[str, int], list[dict[str, Any]]] | None = None,
     force_finish_on_budget: bool = True,
+    campaigns_dir: Path | None = None,
 ) -> dict[str, Any]:
     """Run the supervisor loop. ``conduct_research`` is injected (mocked in V3-A).
 
@@ -326,6 +304,8 @@ def run_supervisor(
     (condensed Issue #1 planner brief). Do not pass both conflicting contracts;
     when ``charter`` is set it is authoritative and ``objective`` defaults to
     ``search_goal``.
+
+    ``campaigns_dir`` enables host cross-run citation checks on finish (V4).
 
     Provider turn logs go under ``provider_log_dir`` as ``supervisor_TTTT.json``.
     When omitted and ``checkpoint_path`` is set, defaults to
@@ -436,10 +416,23 @@ def run_supervisor(
         }
 
     def accept_finish(args: dict[str, Any]) -> dict[str, Any]:
-        try:
-            jsonschema.validate(args, FINISH_SCHEMA)
-        except jsonschema.ValidationError as exc:
-            return {"ok": False, "errors": [exc.message]}
+        errors = validate_finish_payload(args, mode=state.mode, charter=state.charter)
+        if errors:
+            return {"ok": False, "errors": errors}
+        if campaigns_dir is not None and (args.get("evidence") or args.get("materials")):
+            authorized = {
+                str(env.get("run_id") or "")
+                for env in state.run_envelopes
+                if env.get("run_id")
+            }
+            cite_errors = verify_cross_run_citations(
+                args,
+                campaign_id=campaign_id,
+                campaigns_dir=Path(campaigns_dir),
+                authorized_run_ids=authorized,
+            )
+            if cite_errors:
+                return {"ok": False, "errors": cite_errors}
         nonlocal finished
         finished = {
             **args,
@@ -505,9 +498,11 @@ def run_supervisor(
                         "role": "user",
                         "content": (
                             "Research attempt budget is exhausted. Call finish_campaign now "
-                            "with status incomplete_budget (or blocked), the best-supported "
-                            "seed, evidence pointers you already have, open_gaps, and "
-                            "confidence. Do not invent facts."
+                            "with the best-supported handoff you can defend from completed "
+                            "investigations. Use status ready if the last handoff established "
+                            "readiness under the charter (mandatory mechanisms/constraints "
+                            "supported); otherwise use incomplete_budget or blocked with "
+                            "concrete open_gaps. Do not invent facts."
                         ),
                     }
                 )
@@ -515,7 +510,7 @@ def run_supervisor(
             create_kwargs: dict[str, Any] = {
                 "model": model,
                 "messages": messages,
-                "tools": supervisor_tools(),
+                "tools": supervisor_tools(mode=state.mode),
                 "timeout": MODEL_TIMEOUT_SECONDS,
             }
             if provider_log_dir is not None:
@@ -549,7 +544,8 @@ def run_supervisor(
                     }
                 )
                 continue
-            # Host guard: at most one conduct_research per model turn.
+            # Host guard: at most one conduct_research per model turn; finish only
+            # after a subsequent turn has seen the handoff.
             research_started = False
             for call in message.tool_calls or []:
                 name = call.function.name
@@ -563,6 +559,14 @@ def run_supervisor(
                         "error": (
                             "only one conduct_research per supervisor turn; "
                             "wait for the prior handoff before another investigation"
+                        ),
+                    }
+                elif name == "finish_campaign" and research_started:
+                    output = {
+                        "ok": False,
+                        "error": (
+                            "cannot finish_campaign in the same turn as conduct_research; "
+                            "review the handoff on a subsequent turn before finalizing"
                         ),
                     }
                 elif isinstance(args, dict):
