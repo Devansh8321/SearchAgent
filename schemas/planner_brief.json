@@ -1,0 +1,33 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "domain",
+    "task_family",
+    "search_goal",
+    "required_mechanisms",
+    "research_questions",
+    "requested_materials",
+    "constraints"
+  ],
+  "properties": {
+    "domain": {"type": "string", "minLength": 1},
+    "task_family": {"type": "string", "minLength": 1},
+    "search_goal": {"type": "string", "minLength": 1},
+    "required_mechanisms": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1}
+    },
+    "research_questions": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1}
+    },
+    "requested_materials": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1}
+    },
+    "constraints": {
+      "type": "object"
+    }
+  }
+}

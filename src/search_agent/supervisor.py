@@ -31,6 +31,7 @@ import jsonschema
 
 from .agent import ResearchError
 from .llm import chat_completions_create
+from .planner import validate_planner_brief
 
 ConductResearch = Callable[[str], dict[str, Any]]
 
@@ -219,9 +220,18 @@ def supervisor_tools() -> list[dict[str, Any]]:
 class SupervisorState:
     """Compact cross-run planning record (not citable evidence)."""
 
-    def __init__(self, *, campaign_id: str, objective: str, attempts_max: int) -> None:
+    def __init__(
+        self,
+        *,
+        campaign_id: str,
+        objective: str,
+        attempts_max: int,
+        charter: dict[str, Any] | None = None,
+    ) -> None:
         self.campaign_id = campaign_id
         self.objective = objective
+        self.charter = charter
+        self.mode = "planner" if charter is not None else "legacy"
         self.attempts_max = attempts_max
         self.attempts_used = 0
         self.candidate_direction: str | None = None
@@ -234,9 +244,10 @@ class SupervisorState:
         self.finished: dict[str, Any] | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        data = {
             "campaign_id": self.campaign_id,
             "objective": self.objective,
+            "mode": self.mode,
             "candidate_direction": self.candidate_direction,
             "supporting_refs": list(self.supporting_refs),
             "open_gaps": list(self.open_gaps),
@@ -248,6 +259,9 @@ class SupervisorState:
             "run_envelopes": list(self.run_envelopes),
             "finished": self.finished,
         }
+        if self.charter is not None:
+            data["charter"] = self.charter
+        return data
 
     def update_from_envelope(self, envelope: dict[str, Any]) -> None:
         self.attempts_used += 1
@@ -282,6 +296,7 @@ class SupervisorState:
                 "status": env.get("status"),
                 "brief": env.get("brief"),
                 "findings": env.get("findings") or [],
+                "investigation_summary": env.get("investigation_summary"),
                 "error": env.get("error"),
             }
             for env in self.run_envelopes[-5:]
@@ -299,12 +314,13 @@ class SupervisorState:
 
 
 def run_supervisor(
-    objective: str,
+    objective: str | None = None,
     *,
     campaign_id: str,
     model: str,
     client: Any,
     conduct_research: ConductResearch,
+    charter: dict[str, Any] | None = None,
     max_research_runs: int = 4,
     max_supervisor_turns: int = 24,
     checkpoint_path: Path | None = None,
@@ -314,17 +330,51 @@ def run_supervisor(
 ) -> dict[str, Any]:
     """Run the supervisor loop. ``conduct_research`` is injected (mocked in V3-A).
 
+    Pass either a legacy string ``objective`` or a validated V4 ``charter``
+    (condensed Issue #1 planner brief). Do not pass both conflicting contracts;
+    when ``charter`` is set it is authoritative and ``objective`` defaults to
+    ``search_goal``.
+
     Provider turn logs go under ``provider_log_dir`` as ``supervisor_TTTT.json``.
     When omitted and ``checkpoint_path`` is set, defaults to
     ``checkpoint_path.parent / "provider"``.
     """
+    validated_charter: dict[str, Any] | None = None
+    if charter is not None:
+        validated_charter = validate_planner_brief(charter)
+        if objective is None:
+            objective = str(validated_charter["search_goal"])
+    elif objective is None:
+        raise ValueError("run_supervisor requires objective or charter")
+    objective = str(objective)
+
     state = SupervisorState(
         campaign_id=campaign_id,
         objective=objective,
         attempts_max=max_research_runs,
+        charter=validated_charter,
     )
     if checkpoint_path and Path(checkpoint_path).is_file():
         prior = json.loads(Path(checkpoint_path).read_text())
+        prior_id = str(prior.get("campaign_id") or "")
+        if prior_id and prior_id != campaign_id:
+            raise ValueError(
+                f"checkpoint campaign_id {prior_id!r} does not match {campaign_id!r}"
+            )
+        prior_charter = prior.get("charter")
+        prior_mode = prior.get("mode") or ("planner" if prior_charter else "legacy")
+        if validated_charter is not None:
+            if prior_mode == "legacy" and prior.get("objective") and not prior_charter:
+                raise ValueError(
+                    "checkpoint is a legacy string-objective campaign; cannot resume "
+                    "with a planner charter"
+                )
+            if prior_charter is not None and prior_charter != validated_charter:
+                raise ValueError("checkpoint charter does not match the supplied charter")
+        elif prior_charter is not None:
+            raise ValueError(
+                "checkpoint has a planner charter; resume with the same charter"
+            )
         state.candidate_direction = prior.get("candidate_direction")
         state.supporting_refs = list(prior.get("supporting_refs") or [])
         state.open_gaps = list(prior.get("open_gaps") or [])
@@ -333,30 +383,45 @@ def run_supervisor(
         state.attempts_used = int(prior.get("attempts_used") or 0)
         state.briefs = list(prior.get("briefs") or [])
         state.run_envelopes = list(prior.get("run_envelopes") or [])
+        if prior_charter is not None and validated_charter is None:
+            # Should be unreachable due to raise above; keep charter authoritative.
+            state.charter = prior_charter
+            state.mode = "planner"
 
     if provider_log_dir is None and checkpoint_path is not None:
         provider_log_dir = Path(checkpoint_path).parent / "provider"
     elif provider_log_dir is not None:
         provider_log_dir = Path(provider_log_dir)
 
+    opening: dict[str, Any] = {
+        "campaign_id": campaign_id,
+        "progress": state.snapshot_for_model(),
+        "instruction": (
+            "Coordinate evidence collection toward a constructible task seed. "
+            "Use conduct_research for gaps; search_campaign_evidence only when "
+            "passage context helps; finish_campaign when READY or "
+            "runs_remaining is 0."
+        ),
+    }
+    if validated_charter is not None:
+        opening["planner_charter"] = validated_charter
+        opening["mode"] = "planner"
+        opening["instruction"] = (
+            "Treat planner_charter as the fixed governing specification for this "
+            "campaign. Preserve mandatory mechanisms and constraints. Use "
+            "conduct_research for focused investigations; search_campaign_evidence "
+            "when passage context helps; finish_campaign when READY or the attempt "
+            "budget is exhausted."
+        )
+    else:
+        opening["objective"] = objective
+        opening["mode"] = "legacy"
+
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": SUPERVISOR_SYSTEM},
         {
             "role": "user",
-            "content": json.dumps(
-                {
-                    "objective": objective,
-                    "campaign_id": campaign_id,
-                    "progress": state.snapshot_for_model(),
-                    "instruction": (
-                        "Coordinate evidence collection toward a constructible task seed. "
-                        "Use conduct_research for gaps; search_campaign_evidence only when "
-                        "passage context helps; finish_campaign when READY or "
-                        "runs_remaining is 0."
-                    ),
-                },
-                ensure_ascii=False,
-            ),
+            "content": json.dumps(opening, ensure_ascii=False),
         },
     ]
     usage = {"turns": 0, "prompt_tokens": 0, "completion_tokens": 0}
@@ -389,7 +454,10 @@ def run_supervisor(
             "campaign_id": campaign_id,
             "objective": objective,
             "attempts_used": state.attempts_used,
+            "mode": state.mode,
         }
+        if state.charter is not None:
+            finished["charter"] = state.charter
         state.finished = finished
         state.assessment = str(args.get("status") or "ready")
         persist()
@@ -413,6 +481,17 @@ def run_supervisor(
             brief = str(args.get("brief") or "").strip()
             if not brief:
                 return {"ok": False, "error": "brief must be a nonempty string"}
+            # Host-owned kickoff context from authoritative supervisor state.
+            set_ctx = getattr(conduct_research, "set_kickoff_context", None)
+            if callable(set_ctx):
+                set_ctx(
+                    {
+                        "attempts_used": state.attempts_used,
+                        "attempts_max": state.attempts_max,
+                        "prior_envelopes": list(state.run_envelopes),
+                        "library_attached": True,
+                    }
+                )
             # Awaited handoff: host runs research to completion/failure, then returns.
             envelope = conduct_research(brief)
             state.update_from_envelope(envelope)

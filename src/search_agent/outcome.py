@@ -1,4 +1,4 @@
-"""Host run-outcome envelopes for supervisor handoff (Slice A frozen shape)."""
+"""Host run-outcome envelopes for supervisor handoff."""
 
 from __future__ import annotations
 
@@ -19,11 +19,11 @@ def build_run_outcome(
     runs_used: int | None = None,
     runs_remaining: int | None = None,
 ) -> dict[str, Any]:
-    """Normalize a research run into the Slice A conduct_research envelope.
+    """Normalize a research run into the conduct_research envelope.
 
     Host supplies run_id, status, brief, budget, and source leads.
-    Findings come only from a successful researcher submission — never invented.
-    No unresolved_questions field.
+    Findings and investigation_summary come only from a successful researcher
+    submission — never invented. No unresolved_questions field.
     """
     out_dir = Path(out_dir)
     meta = load_run_manifest(out_dir) or {}
@@ -45,7 +45,7 @@ def build_run_outcome(
             for item in (result.get("findings") or [])
             if isinstance(item, dict)
         ]
-        return {
+        envelope: dict[str, Any] = {
             "run_id": run_id,
             "status": "completed",
             "brief": brief,
@@ -54,6 +54,14 @@ def build_run_outcome(
             "usage": usage,
             **budget,
         }
+        summary = result.get("investigation_summary")
+        if isinstance(summary, dict):
+            envelope["investigation_summary"] = {
+                "examined": list(summary.get("examined") or []),
+                "established": str(summary.get("established") or ""),
+                "limitations": str(summary.get("limitations") or ""),
+            }
+        return envelope
 
     return {
         "run_id": run_id,
@@ -79,10 +87,12 @@ def _source_leads(out_dir: Path) -> list[dict[str, str]]:
         if not line.strip():
             continue
         record = json.loads(line)
-        leads.append(
-            {
-                "source_id": str(record.get("source_id") or ""),
-                "url": str(record.get("url") or ""),
-            }
-        )
+        lead = {
+            "source_id": str(record.get("source_id") or ""),
+            "url": str(record.get("url") or ""),
+        }
+        title = record.get("title")
+        if isinstance(title, str) and title.strip():
+            lead["title"] = title.strip()
+        leads.append(lead)
     return leads

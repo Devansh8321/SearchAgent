@@ -12,12 +12,30 @@ from search_agent.agent import EVIDENCE_SYSTEM, SANDBOX_SYSTEM, SEED_SYSTEM, _to
 from tests.test_agent import PAGE, URL, ScriptedModel, run, submit
 
 
-def findings_submit(quote=None, findings=None):
-    """Scripted submit({findings}) for evidence_collection."""
+def default_summary(**overrides):
+    summary = {
+        "examined": ["WAL documentation page"],
+        "established": "The WAL header size is documented as 32 bytes.",
+        "limitations": "",
+    }
+    summary.update(overrides)
+    return summary
+
+
+def findings_submit(quote=None, findings=None, investigation_summary=None):
+    """Scripted submit({findings, investigation_summary}) for evidence_collection."""
 
     def step(messages):
+        summary = (
+            investigation_summary
+            if investigation_summary is not None
+            else default_summary()
+        )
         if findings is not None:
-            return "submit", {"findings": findings}
+            return "submit", {
+                "findings": findings,
+                "investigation_summary": summary,
+            }
         fetched = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
         source_id = next(f["source_id"] for f in fetched if "source_id" in f)
         return "submit", {
@@ -31,7 +49,8 @@ def findings_submit(quote=None, findings=None):
                         "big-endian"
                     ),
                 }
-            ]
+            ],
+            "investigation_summary": summary,
         }
 
     return step
@@ -58,6 +77,7 @@ def test_v2_task_seed_prompt_unchanged():
 
 def test_evidence_system_requires_contiguous_verbatim_quotes():
     assert "SUBMISSION" in EVIDENCE_SYSTEM
+    assert "investigation_summary" in EVIDENCE_SYSTEM
     assert "16–1000 characters" in EVIDENCE_SYSTEM
     assert "Do not concatenate distant passages" in EVIDENCE_SYSTEM
     assert "Do not resubmit the same rejected" in EVIDENCE_SYSTEM
@@ -147,7 +167,8 @@ def test_submit_reports_valid_indices_for_mixed_findings(tmp_path: Path):
                     "source_id": source_id,
                     "quote": "this quote is definitely not on the page at all forever",
                 },
-            ]
+            ],
+            "investigation_summary": default_summary(),
         }
 
     def keep_good(messages):
@@ -163,7 +184,8 @@ def test_submit_reports_valid_indices_for_mixed_findings(tmp_path: Path):
                         "big-endian"
                     ),
                 }
-            ]
+            ],
+            "investigation_summary": default_summary(),
         }
 
     result = run_evidence(
@@ -207,10 +229,20 @@ def test_evidence_collection_rejects_bad_quote(tmp_path: Path):
 def test_evidence_collection_allows_empty_findings(tmp_path: Path):
     result = run_evidence(
         tmp_path,
-        [("web_fetch", {"url": URL}), findings_submit(findings=[])],
+        [
+            ("web_fetch", {"url": URL}),
+            findings_submit(
+                findings=[],
+                investigation_summary=default_summary(
+                    established="",
+                    limitations="No defensible claim established from the page.",
+                ),
+            ),
+        ],
     )
     assert result["findings"] == []
     assert result["purpose"] == "evidence_collection"
+    assert result["investigation_summary"]["limitations"]
     assert "unresolved_questions" not in result
 
 
@@ -235,6 +267,40 @@ def test_evidence_collection_rejects_seed_shaped_submit(tmp_path: Path):
         )
 
 
+def test_evidence_collection_requires_investigation_summary(tmp_path: Path):
+    def missing_summary(messages):
+        fetched = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+        source_id = next(f["source_id"] for f in fetched if "source_id" in f)
+        return "submit", {
+            "findings": [
+                {
+                    "claim": "The WAL header is 32 bytes.",
+                    "source_id": source_id,
+                    "quote": (
+                        "The WAL header is 32 bytes in size and consists of eight "
+                        "big-endian"
+                    ),
+                }
+            ]
+        }
+
+    with pytest.raises(ResearchError):
+        run_evidence(
+            tmp_path,
+            [("web_fetch", {"url": URL}), missing_summary],
+            max_turns=2,
+            auto_embedder=False,
+        )
+
+
+def test_evidence_collection_persists_investigation_summary(tmp_path: Path):
+    result = run_evidence(tmp_path, [("web_fetch", {"url": URL}), findings_submit()])
+    assert result["investigation_summary"]["examined"]
+    assert "32 bytes" in result["investigation_summary"]["established"]
+    saved = json.loads((tmp_path / "result.json").read_text())
+    assert saved["investigation_summary"]["established"]
+
+
 def test_build_run_outcome_completed_matches_slice_a(tmp_path: Path):
     result = run_evidence(tmp_path, [("web_fetch", {"url": URL}), findings_submit()])
     envelope = build_run_outcome(
@@ -249,6 +315,7 @@ def test_build_run_outcome_completed_matches_slice_a(tmp_path: Path):
     assert envelope["runs_used"] == 1
     assert envelope["runs_remaining"] == 3
     assert len(envelope["findings"]) == 1
+    assert envelope["investigation_summary"]["established"]
     assert "unresolved_questions" not in envelope
     assert envelope["sources_fetched"]
 

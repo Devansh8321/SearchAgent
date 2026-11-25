@@ -1,7 +1,7 @@
 {
   "type": "object",
   "additionalProperties": false,
-  "required": ["findings"],
+  "required": ["findings", "investigation_summary"],
   "properties": {
     "findings": {
       "type": "array",
@@ -15,6 +15,21 @@
           "source_id": {"type": "string"},
           "quote": {"type": "string"}
         }
+      }
+    },
+    "investigation_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["examined", "established", "limitations"],
+      "description": "Planning metadata for the supervisor; not citable evidence.",
+      "properties": {
+        "examined": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {"type": "string", "maxLength": 200}
+        },
+        "established": {"type": "string", "maxLength": 800},
+        "limitations": {"type": "string", "maxLength": 800}
       }
     }
   }

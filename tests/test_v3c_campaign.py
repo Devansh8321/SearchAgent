@@ -178,7 +178,12 @@ def test_v3c_gap_directed_second_brief(tmp_path: Path):
             fetched = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
             source_id = next(f["source_id"] for f in fetched if "source_id" in f)
             return "submit", {
-                "findings": [{"claim": claim, "source_id": source_id, "quote": quote}]
+                "findings": [{"claim": claim, "source_id": source_id, "quote": quote}],
+                "investigation_summary": {
+                    "examined": [url],
+                    "established": claim,
+                    "limitations": "",
+                },
             }
 
         return step

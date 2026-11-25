@@ -6,6 +6,7 @@ A run that ends without an accepted submission raises; it never returns a guess.
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import re
@@ -112,16 +113,19 @@ claims specific; preserve conditions, versions, and scope when the cited
 passage supports them. Do not infer facts beyond what the quotes establish.
 
 SUBMISSION
-Submit only supported findings: one specific claim, an active-run source_id,
-and one contiguous verbatim quotation per finding. An empty findings list is
-allowed after a genuine attempt when nothing defensible was established. Do
-not submit domain, problem, unresolved questions, recommendations, readiness,
-or a campaign seed.
+Submit supported findings plus a concise investigation_summary. Each finding
+needs one specific claim, an active-run source_id, and one contiguous
+verbatim quotation. An empty findings list is allowed after a genuine attempt
+when nothing defensible was established; the summary must still explain what
+was examined and why nothing was verified. Do not submit domain, problem,
+unresolved questions, recommendations, readiness, or a campaign seed.
 Prefer a short sentence or passage that directly supports that claim; each
 quote must be 16–1000 characters. Do not concatenate distant passages,
 paraphrase inside a quote, or make the claim broader than what its quote
 establishes. Cite only source_ids returned by web_fetch, validated
 search_evidence registration, or read_sandbox_file—never a URL or path.
+The investigation_summary (examined, established, limitations) is planning
+metadata for the supervisor, not a substitute for citable findings.
 If submit rejects findings, correct or remove only those identified as
 invalid; preserve the valid ones. Do not resubmit the same rejected quote
 unchanged. Submit a defensible subset instead of exhausting the remaining
@@ -296,13 +300,18 @@ def _tools(
         "minItems": 1,
         "items": finding_item,
     }
-    findings_only = {
-        "findings": {
-            "type": "array",
-            "items": finding_item,
-            "description": "Claim/quote pairs for this brief; may be empty.",
-        },
-    }
+    findings_schema_doc: dict[str, Any] | None = None
+    findings_only: dict[str, Any] = {}
+    findings_required = ["findings", "investigation_summary"]
+    if purpose == "evidence_collection":
+        findings_schema_doc = load_findings_schema()
+        findings_only = {
+            key: copy.deepcopy(value)
+            for key, value in findings_schema_doc["properties"].items()
+        }
+        findings_required = list(
+            findings_schema_doc.get("required") or findings_required
+        )
     sandbox_tools = [
         tool(
             "bash",
@@ -375,9 +384,10 @@ def _tools(
         (
             tool(
                 "submit",
-                "Submit verified findings for this brief only. Do not author a campaign seed.",
+                "Submit verified findings and an investigation_summary for this brief "
+                "only. Do not author a campaign seed.",
                 findings_only,
-                ["findings"],
+                findings_required,
             )
             if purpose == "evidence_collection"
             else tool(
@@ -706,6 +716,8 @@ def research(
     run_id: str | None = None,
     evidence_retrieval: str | None = None,
     provider_log_prefix: str = "research01",
+    planner_charter: dict[str, Any] | None = None,
+    campaign_context: str | None = None,
 ) -> dict[str, Any]:
     """Run one research task and write result.json, transcript.json and sources/ to out_dir.
 
@@ -729,6 +741,9 @@ def research(
     ``evidence_retrieval`` selects lexical | semantic | hybrid (host-only; default hybrid).
     ``provider_log_prefix`` names provider turn logs under ``out_dir/provider``
     (e.g. ``research01``); host campaign attempts pass ``researchNN``.
+    ``planner_charter`` / ``campaign_context`` are host-owned V4 kickoff blocks
+    injected once into the initial user message (not each turn). ``task`` remains
+    the supervisor brief for logging.
     """
     if purpose is not None and purpose not in PURPOSES:
         raise ValueError(f"unknown purpose {purpose!r}; expected one of {sorted(PURPOSES)}")
@@ -779,7 +794,21 @@ def research(
     else:
         system = SYSTEM
     system = system + (SANDBOX_SYSTEM if sandbox else "")
-    user = f"Research brief:\n{task}" if (seed_mode or collection_mode) else task
+    if collection_mode and (planner_charter is not None or campaign_context):
+        parts: list[str] = []
+        if planner_charter is not None:
+            parts.append(
+                "Planner specification (fixed for this campaign):\n"
+                + json.dumps(planner_charter, ensure_ascii=False, indent=2)
+            )
+        if campaign_context:
+            parts.append("Campaign context (host-provided):\n" + campaign_context.strip())
+        parts.append("Research brief (current supervisor instruction):\n" + task)
+        user = "\n\n".join(parts)
+    elif seed_mode or collection_mode:
+        user = f"Research brief:\n{task}"
+    else:
+        user = task
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": system},
         {"role": "user", "content": user},
@@ -837,12 +866,15 @@ def research(
             by_id = {r["source_id"]: r for r in store.records.values()}
             if collection_mode:
                 try:
-                    jsonschema.validate({"findings": args.get("findings")}, findings_schema)
+                    jsonschema.validate(args, findings_schema)
                 except jsonschema.ValidationError as exc:
                     return {"ok": False, "errors": [f"findings: {exc.message}"]}
                 findings = args.get("findings")
+                summary = args.get("investigation_summary")
                 if not isinstance(findings, list):
                     return {"ok": False, "errors": ["findings must be a list"]}
+                if not isinstance(summary, dict):
+                    return {"ok": False, "errors": ["investigation_summary must be an object"]}
                 if findings:
                     verified, errors, passages, valid_indices = check_evidence(
                         findings, by_id, store.root
@@ -855,6 +887,11 @@ def research(
                     "task": task,
                     "purpose": "evidence_collection",
                     "findings": verified,
+                    "investigation_summary": {
+                        "examined": list(summary.get("examined") or []),
+                        "established": str(summary.get("established") or ""),
+                        "limitations": str(summary.get("limitations") or ""),
+                    },
                     "model": model,
                     "run_id": active_run_id,
                 }

@@ -1,4 +1,4 @@
-"""V3-C host orchestration: real conduct_research + catalog search callbacks."""
+"""V3-C / V4 host orchestration: real conduct_research + catalog search callbacks."""
 
 from __future__ import annotations
 
@@ -21,6 +21,100 @@ _log = logging.getLogger(__name__)
 ConductResearch = Callable[[str], dict[str, Any]]
 SearchEvidenceFn = Callable[[str, int], list[dict[str, Any]]]
 
+BRIEF_DISPLAY_CHARS = 250
+SUMMARY_DISPLAY_CHARS = 500
+HISTORY_BLOCK_CHARS = 6_000
+
+
+def format_campaign_context(
+    *,
+    attempts_used: int,
+    attempts_max: int,
+    prior_envelopes: list[dict[str, Any]] | None = None,
+    source_inventory_text: str | None = None,
+    library_attached: bool = True,
+) -> str:
+    """Build the host-owned campaign context block (excludes charter and new brief)."""
+    prior_envelopes = list(prior_envelopes or [])
+    attempt_no = attempts_used + 1
+    lines = [
+        f"Research attempt {attempt_no}/{attempts_max}; "
+        f"runs_used={attempts_used}; "
+        f"runs_remaining={max(0, attempts_max - attempts_used)} "
+        f"(including this attempt)"
+    ]
+    if not prior_envelopes:
+        lines.append("Previous investigations: none yet in this campaign.")
+    else:
+        lines.append("Previous investigations:")
+        for env in prior_envelopes:
+            run_id = str(env.get("run_id") or "?")
+            status = str(env.get("status") or "?")
+            brief = _truncate(str(env.get("brief") or ""), BRIEF_DISPLAY_CHARS)
+            lines.append(f"  [{run_id}, {status}] {brief}")
+            if status == "completed":
+                summary = env.get("investigation_summary")
+                if isinstance(summary, dict):
+                    examined = summary.get("examined") or []
+                    if examined:
+                        exam = "; ".join(str(x) for x in examined[:4])
+                        lines.append(f"    Examined: {_truncate(exam, SUMMARY_DISPLAY_CHARS)}")
+                    established = str(summary.get("established") or "").strip()
+                    if established:
+                        lines.append(
+                            f"    Established: {_truncate(established, SUMMARY_DISPLAY_CHARS)}"
+                        )
+                    limitations = str(summary.get("limitations") or "").strip()
+                    if limitations:
+                        lines.append(
+                            f"    Limitations: {_truncate(limitations, SUMMARY_DISPLAY_CHARS)}"
+                        )
+                else:
+                    lines.append("    Outcome: completed (no investigation_summary on record).")
+            else:
+                err = env.get("error") or {}
+                kind = err.get("kind") if isinstance(err, dict) else None
+                msg = err.get("message") if isinstance(err, dict) else None
+                detail = f"{kind}: {msg}" if kind or msg else str(env.get("status"))
+                lines.append(f"    Outcome: {_truncate(detail, SUMMARY_DISPLAY_CHARS)}")
+                if library_attached:
+                    lines.append(
+                        "    Eligible saved sources may remain available via search_evidence."
+                    )
+                else:
+                    lines.append(
+                        "    Attachment failed; do not assume prior sources are searchable."
+                    )
+    if source_inventory_text:
+        lines.append(source_inventory_text.rstrip())
+    elif prior_envelopes and library_attached:
+        lines.append(
+            "Searchable historical library: titles not yet available for this campaign; "
+            "use search_evidence(query) when prior passages may help."
+        )
+    elif prior_envelopes and not library_attached:
+        lines.append(
+            "Searchable historical library: unavailable (attachment did not succeed)."
+        )
+    else:
+        lines.append("Searchable historical library: empty (first attempt).")
+    lines.append(
+        "Titles and previous summaries are not citable evidence. Use "
+        "search_evidence(query) to retrieve and register relevant passages."
+    )
+    text = "\n".join(lines)
+    if len(text) > HISTORY_BLOCK_CHARS:
+        omitted = len(text) - HISTORY_BLOCK_CHARS
+        text = text[:HISTORY_BLOCK_CHARS] + f"\n… truncated ({omitted} chars omitted)"
+    return text
+
+
+def _truncate(text: str, limit: int) -> str:
+    text = " ".join(text.split())
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - 1)].rstrip() + "…"
+
 
 def make_conduct_research(
     *,
@@ -32,6 +126,7 @@ def make_conduct_research(
     research_kwargs: dict[str, Any] | None = None,
     use_sandbox: bool = False,
     sandbox_image: str = DEFAULT_IMAGE,
+    planner_charter: dict[str, Any] | None = None,
 ) -> ConductResearch:
     """Build an awaited conduct_research callback for ``run_supervisor``.
 
@@ -40,6 +135,9 @@ def make_conduct_research(
 
     When ``use_sandbox`` is true, each research run gets its own Docker sandbox under
     ``<run_out>/workspace`` (bash + read_sandbox_file), torn down when that run ends.
+
+    Call ``conduct.set_kickoff_context(...)`` before each invocation so attempt
+    counters and prior envelopes come from supervisor state (authoritative).
     """
     campaigns_dir = Path(campaigns_dir)
     runs_dir = Path(runs_dir)
@@ -48,16 +146,40 @@ def make_conduct_research(
         raise ValueError(
             "pass use_sandbox=True to make_conduct_research; do not put sandbox in research_kwargs"
         )
+    if "planner_charter" in kwargs or "campaign_context" in kwargs:
+        raise ValueError(
+            "planner_charter/campaign_context are host-owned; use planner_charter= and "
+            "set_kickoff_context, not research_kwargs"
+        )
     research_attempt = 0
+    kickoff: dict[str, Any] = {}
+
+    def set_kickoff_context(context: dict[str, Any] | None) -> None:
+        nonlocal kickoff
+        kickoff = dict(context or {})
 
     def conduct(brief: str) -> dict[str, Any]:
         nonlocal research_attempt
         research_attempt += 1
-        provider_log_prefix = f"research{research_attempt:02d}"
+        # Prefer supervisor-provided attempt index for resume-safe provider logs.
+        attempt_idx = int(kickoff.get("attempts_used") or research_attempt - 1) + 1
+        provider_log_prefix = f"research{attempt_idx:02d}"
+        research_attempt = max(research_attempt, attempt_idx)
         run_id = new_run_id()
         out_dir = runs_dir / run_id
         catalog = CampaignCatalog(campaigns_dir)
         catalog.create_campaign(campaign_id)
+        attempts_used = int(kickoff.get("attempts_used") or 0)
+        attempts_max = int(kickoff.get("attempts_max") or 0) or 1
+        campaign_context_arg = None
+        if planner_charter is not None:
+            campaign_context_arg = format_campaign_context(
+                attempts_used=attempts_used,
+                attempts_max=attempts_max,
+                prior_envelopes=list(kickoff.get("prior_envelopes") or []),
+                source_inventory_text=kickoff.get("source_inventory_text"),
+                library_attached=bool(kickoff.get("library_attached", True)),
+            )
         try:
             try:
                 with ExitStack() as stack:
@@ -76,31 +198,39 @@ def make_conduct_research(
                         campaigns_dir=campaigns_dir,
                         run_id=run_id,
                         sandbox=sandbox,
+                        planner_charter=planner_charter,
+                        campaign_context=campaign_context_arg,
                         **kwargs,
                         provider_log_prefix=provider_log_prefix,
                     )
-                _attach_if_possible(catalog, campaign_id, run_id, out_dir)
-                return build_run_outcome(
+                attached = _attach_if_possible(catalog, campaign_id, run_id, out_dir)
+                outcome = build_run_outcome(
                     brief=brief, run_id=run_id, out_dir=out_dir, result=result
                 )
+                outcome["attachment_ok"] = attached
+                return outcome
             except ResearchError as exc:
-                _attach_if_possible(catalog, campaign_id, run_id, out_dir)
-                return build_run_outcome(
+                attached = _attach_if_possible(catalog, campaign_id, run_id, out_dir)
+                outcome = build_run_outcome(
                     brief=brief,
                     run_id=run_id,
                     out_dir=out_dir,
                     error={"kind": "max_turns", "message": str(exc)},
                 )
+                outcome["attachment_ok"] = attached
+                return outcome
             except Exception as exc:
                 _log.exception("conduct_research failed for %s", run_id)
                 if (out_dir / "run.json").is_file() or (out_dir / "sources").is_dir():
-                    _attach_if_possible(catalog, campaign_id, run_id, out_dir)
-                    return build_run_outcome(
+                    attached = _attach_if_possible(catalog, campaign_id, run_id, out_dir)
+                    outcome = build_run_outcome(
                         brief=brief,
                         run_id=run_id,
                         out_dir=out_dir,
                         error={"kind": "error", "message": str(exc)},
                     )
+                    outcome["attachment_ok"] = attached
+                    return outcome
                 return {
                     "run_id": run_id,
                     "status": "failed",
@@ -108,31 +238,39 @@ def make_conduct_research(
                     "error": {"kind": "error", "message": str(exc)},
                     "sources_fetched": [],
                     "usage": {},
+                    "attachment_ok": False,
                 }
         finally:
             catalog.close()
 
+    conduct.set_kickoff_context = set_kickoff_context  # type: ignore[attr-defined]
     return conduct
 
 
 def _attach_if_possible(
     catalog: CampaignCatalog, campaign_id: str, run_id: str, out_dir: Path
-) -> None:
-    """Sync and attach eligible sources even on failed investigations when possible."""
+) -> bool:
+    """Sync and attach eligible sources even on failed investigations when possible.
+
+    Returns True when attach succeeded, False when sync/attach failed or was skipped.
+    """
     out_dir = Path(out_dir)
     if not out_dir.exists():
-        return
+        return False
     try:
         catalog.sync_run_from_out_dir(out_dir)
     except Exception as exc:
         _log.warning("sync_run_from_out_dir failed for %s: %s", run_id, exc)
-        return
+        return False
     try:
         catalog.attach_run(campaign_id, run_id)
+        return True
     except SourceError as exc:
         _log.warning("attach_run failed for %s: %s", run_id, exc)
+        return False
     except Exception as exc:
         _log.warning("attach_run unexpected failure for %s: %s", run_id, exc)
+        return False
 
 
 def make_search_campaign_evidence_fn(
