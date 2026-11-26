@@ -599,14 +599,12 @@ def _submit_recovery(errors: list[dict[str, Any]], valid_indices: list[int]) -> 
 # max_reads and must not be used for new discovery.
 FINALIZE_TOOLS = frozenset({"submit", "read_sandbox_file"})
 FINALIZE_NOTICE = (
-    "Research exploration is complete. Select your strongest verified findings, "
-    "keep the investigation summary within schema limits, and submit. "
-    "If a passage you already inspected with bash must be cited, register it with "
-    "read_sandbox_file first. No new discovery is permitted."
+    "Research exploration is complete. You may register existing sandbox files as "
+    "evidence using read_sandbox_file, then submit your most consequential findings. "
+    "Do not continue investigating. If a claim cannot be supported, omit it."
 )
 FINALIZE_TOOL_REJECT = (
-    "tool not available in finalization phase; call submit "
-    "(or read_sandbox_file to register an already-inspected passage)"
+    "tool not available in finalization phase; available tools: read_sandbox_file, submit"
 )
 
 
