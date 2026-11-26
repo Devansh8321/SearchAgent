@@ -8,7 +8,13 @@ from pathlib import Path
 import pytest
 
 from search_agent import ResearchError, build_run_outcome, research
-from search_agent.agent import EVIDENCE_SYSTEM, SANDBOX_SYSTEM, SEED_SYSTEM, _tools
+from search_agent.agent import (
+    EVIDENCE_SYSTEM,
+    SANDBOX_SYSTEM,
+    SEED_SYSTEM,
+    _malformed_tool_args_reply,
+    _tools,
+)
 from tests.test_agent import PAGE, URL, ScriptedModel, run, submit
 
 
@@ -268,6 +274,26 @@ def test_evidence_collection_rejects_seed_shaped_submit(tmp_path: Path):
             [("web_fetch", {"url": URL}), bad_submit],
             max_turns=2,
         )
+
+
+def test_malformed_submit_args_include_findings_example():
+    reply = _malformed_tool_args_reply(
+        tool_name="submit", purpose="evidence_collection"
+    )
+    assert reply["ok"] is False
+    assert "complete JSON object" in reply["error"]
+    assert reply["example"]["investigation_summary"]["examined"]
+    assert reply["example"]["findings"][0]["source_id"].startswith("src_")
+    assert reply["example"]["findings"][0]["claim"].startswith("<")
+    assert "investigation_summary" in reply["recovery"]
+    assert "valid_indices" in reply["recovery"]
+
+
+def test_malformed_non_submit_args_stay_generic():
+    reply = _malformed_tool_args_reply(tool_name="bash", purpose="evidence_collection")
+    assert reply["ok"] is False
+    assert "example" not in reply
+    assert "bash" in reply["recovery"]
 
 
 def test_evidence_collection_requires_investigation_summary(tmp_path: Path):

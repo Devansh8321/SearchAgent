@@ -141,6 +141,27 @@ If submit rejects findings, correct or remove only those identified as
 invalid; preserve the valid ones. Do not resubmit the same rejected quote
 unchanged. Submit a defensible subset before budget exhaustion rather than
 repeatedly retrying the same rejected quotations.
+
+REPORTING AND COMPLETION
+Investigate the delegated question thoroughly when useful, but report
+selectively. Return the consequential findings that establish the
+mechanism, observed behavior, constraints, or construction feasibility
+needed for the brief. Consolidate overlapping observations and omit
+incidental file-by-file or source-by-source details. A thorough
+investigation does not require an exhaustive findings list.
+
+Prefer a smaller, complete, valid submit over a large submission that
+risks truncation or consumes the remaining turns. Once sufficient
+supported findings are available, submit; do not keep exploring merely
+to use the available budget.
+
+Each finding still requires a registered source_id and one contiguous
+verbatim quotation (16–1000 characters). The investigation summary is
+planning context, not citable evidence and not a follow-up research plan.
+
+For investigation_summary: examined has at most 8 entries, each at most
+200 characters; established and limitations are each at most 800
+characters. These are character limits, not word limits.
 """
 
 SEED_SYSTEM = """MISSION: You are the evidence-gathering research stage of a task-generation pipeline.
@@ -396,7 +417,9 @@ def _tools(
             tool(
                 "submit",
                 "Submit verified findings and an investigation_summary for this brief "
-                "only. Do not author a campaign seed.",
+                "only. Do not author a campaign seed. Prefer a smaller complete submit. "
+                "investigation_summary: examined <=8 items of <=200 chars each; "
+                "established and limitations <=800 chars each.",
                 findings_only,
                 findings_required,
             )
@@ -569,6 +592,102 @@ def _submit_recovery(errors: list[dict[str, Any]], valid_indices: list[int]) -> 
         "No findings passed validation. Fix source_id/quote issues or submit a "
         "defensible subset (or empty findings after a genuine attempt)."
     )
+
+
+FINALIZE_NOTICE = (
+    "Research exploration is complete. Select your strongest verified findings, "
+    "keep the investigation summary within schema limits, and submit. "
+    "No new discovery is permitted."
+)
+FINALIZE_TOOL_REJECT = "tool not available in finalization phase; call submit"
+
+
+def _finalize_turn_count(max_turns: int) -> int:
+    """Trailing turns reserved for submit-only finalization (evidence_collection).
+
+    About one sixth of the allowance, at least 2 turns when possible, and always
+    leaves at least one exploration turn. Returns 0 when there is no room.
+    """
+    if max_turns <= 1:
+        return 0
+    return min(max(2, max_turns // 6), max_turns - 1)
+
+
+TRUNCATED_SUBMIT_RECOVERY = (
+    "Your submit arguments were cut off by the model output limit. Resubmit a "
+    "substantially shorter JSON object: fewer, high-value findings, shorter exact "
+    "quotes, and concise investigation_summary fields. Do not repeat the same "
+    "oversized payload."
+)
+
+
+def _malformed_tool_args_reply(
+    *,
+    tool_name: str,
+    purpose: str | None = None,
+    finish_reason: str | None = None,
+) -> dict[str, Any]:
+    """Host feedback when tool call arguments are not a complete JSON object.
+
+    Parse failures never reach schema/quote validators, so the reply must teach
+    the expected shape here (especially V4 evidence_collection submit).
+
+    A ``finish_reason`` of ``length`` on a submit call means the provider cut the
+    generation off; that is reported as truncation, not as a malformed structure.
+    Partial arguments are never parsed or accepted.
+    """
+    if tool_name == "submit" and finish_reason == "length":
+        truncated = _malformed_tool_args_reply(tool_name=tool_name, purpose=purpose)
+        truncated["error"] = (
+            "submit arguments were truncated by the model output limit "
+            "(finish_reason=length)"
+        )
+        truncated["recovery"] = TRUNCATED_SUBMIT_RECOVERY
+        return truncated
+    reply: dict[str, Any] = {
+        "ok": False,
+        "error": (
+            "tool arguments must be one complete JSON object "
+            "(not truncated, not a bare string, not multiple top-level values)"
+        ),
+    }
+    if tool_name == "submit" and purpose == "evidence_collection":
+        example = {
+            "findings": [
+                {
+                    "claim": "<claim supported by quote>",
+                    "source_id": "src_000001",
+                    "quote": "<exact contiguous substring from that source>",
+                }
+            ],
+            "investigation_summary": {
+                "examined": ["<what you inspected>"],
+                "established": "<what the quotes support>",
+                "limitations": "<what remains open>",
+            },
+        }
+        reply["example"] = example
+        reply["recovery"] = (
+            "Retry submit with one complete JSON object matching the example shape. "
+            "Required keys: findings (array; may be []) and investigation_summary "
+            "({examined: string[<=8], established, limitations}). "
+            "Each finding needs claim, source_id from this run, and a verbatim quote. "
+            "If a prior submit returned valid_indices, keep those findings and only "
+            "fix or remove the rejected ones — do not emit a truncated payload."
+        )
+        return reply
+    if tool_name == "submit":
+        reply["recovery"] = (
+            "Retry submit with one complete JSON object: "
+            '{"answer": <object matching the answer schema>, '
+            '"evidence": [{"claim":"...","source_id":"src_000001",'
+            '"quote":"exact contiguous substring from that source"}]}'
+        )
+        return reply
+    reply["recovery"] = (
+        f"Retry {tool_name} with one complete JSON object matching that tool's parameters."
+    )
+    return reply
 
 
 def check_evidence(
@@ -1204,19 +1323,30 @@ def research(
         except SourceError as exc:
             return {"ok": False, "error": str(exc)}
 
+    finalize_turns = _finalize_turn_count(max_turns) if collection_mode else 0
+    finalize_from_turn = max_turns - finalize_turns + 1
+    finalize_notice_sent = False
+
     try:
         while result is None and usage["turns"] < max_turns:
             usage["turns"] += 1
+            in_finalize = bool(finalize_turns) and usage["turns"] >= finalize_from_turn
+            turn_tools = _tools(
+                answer_schema,
+                bool(sandbox),
+                campaign=catalog is not None,
+                purpose=purpose,
+            )
+            if in_finalize:
+                turn_tools = [t for t in turn_tools if t["function"]["name"] == "submit"]
+                if not finalize_notice_sent:
+                    messages.append({"role": "user", "content": FINALIZE_NOTICE})
+                    finalize_notice_sent = True
             response = chat_completions_create(
                 client,
                 model=model,
                 messages=messages,
-                tools=_tools(
-                    answer_schema,
-                    bool(sandbox),
-                    campaign=catalog is not None,
-                    purpose=purpose,
-                ),
+                tools=turn_tools,
                 timeout=MODEL_TIMEOUT_SECONDS,
                 provider_log_dir=provider_log_dir,
                 provider_log_prefix=provider_log_prefix,
@@ -1227,18 +1357,32 @@ def research(
                 usage["prompt_tokens"] += response.usage.prompt_tokens
                 usage["completion_tokens"] += response.usage.completion_tokens
             message = response.choices[0].message
+            finish_reason = response.choices[0].finish_reason
             messages.append(message.model_dump(exclude_none=True))
             if not message.tool_calls:
                 messages.append(
                     {"role": "user", "content": "Continue with a tool call; finish with submit."}
                 )
             for call in message.tool_calls or []:
-                try:
-                    args = json.loads(call.function.arguments)
-                    output = run_tool(call.function.name, args) if isinstance(args, dict) else None
-                except json.JSONDecodeError:
-                    output = None
-                output = output or {"ok": False, "error": "tool arguments must be one JSON object"}
+                if in_finalize and call.function.name != "submit":
+                    # Host-side enforcement: the model may still name a tool it was not offered.
+                    output = {"ok": False, "error": FINALIZE_TOOL_REJECT}
+                else:
+                    try:
+                        args = json.loads(call.function.arguments)
+                        output = (
+                            run_tool(call.function.name, args)
+                            if isinstance(args, dict)
+                            else None
+                        )
+                    except json.JSONDecodeError:
+                        output = None
+                    if output is None:
+                        output = _malformed_tool_args_reply(
+                            tool_name=call.function.name,
+                            purpose=purpose,
+                            finish_reason=finish_reason,
+                        )
                 if call.function.name != "submit":
                     output["left"] = budget_left()
                 messages.append(
