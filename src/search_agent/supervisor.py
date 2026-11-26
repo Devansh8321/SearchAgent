@@ -24,8 +24,9 @@ Cross-run quote verification is V3-D.
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from .agent import ResearchError
 from .finish import (
@@ -41,6 +42,44 @@ ConductResearch = Callable[[str], dict[str, Any]]
 
 # Back-compat alias for imports/tests that still reference FINISH_SCHEMA.
 FINISH_SCHEMA = FINISH_SCHEMA_LEGACY
+
+
+def _malformed_supervisor_tool_args(tool_name: str) -> dict[str, Any]:
+    """Host feedback when a supervisor tool call's arguments are not valid JSON."""
+    examples = {
+        "conduct_research": {
+            "brief": "Concrete investigation brief for one research run."
+        },
+        "search_campaign_evidence": {
+            "query": "keywords from prior runs",
+            "top_k": 5,
+        },
+        "finish_campaign": {
+            "status": "ready",
+            "candidate_direction": "one concrete direction",
+            "supporting_refs": [{"run_id": "run-…", "source_id": "src_000001"}],
+            "open_gaps": [],
+            "rationale": "why this handoff is ready under the charter",
+        },
+    }
+    example = examples.get(tool_name)
+    reply: dict[str, Any] = {
+        "ok": False,
+        "error": (
+            "tool arguments must be one complete JSON object "
+            "(not truncated, not a bare string, not multiple top-level values)"
+        ),
+        "recovery": (
+            f"Retry {tool_name} with one complete JSON object matching that tool's parameters."
+        ),
+    }
+    if example is not None:
+        reply["example"] = example
+        reply["recovery"] = (
+            f"Retry {tool_name} with one complete JSON object like the example. "
+            "Do not emit a truncated payload."
+        )
+    return reply
 
 SUPERVISOR_SYSTEM = """ROLE
 You direct a research campaign for a downstream terminal-task Author Agent.
@@ -75,6 +114,14 @@ specific question, mechanism, material or feasibility uncertainty. Carry
 forward relevant prior leads and encourage historical evidence retrieval
 when it helps; ask for fresh verification when necessary. Seek repository
 inspection or bounded probes where they resolve meaningful uncertainty.
+Scope each delegated investigation around a consequential uncertainty
+in the planner charter. Specify the outcome to establish and relevant
+constraints, rather than an exhaustive list of repositories, files,
+experiments or observations to collect. Encourage code inspection and
+bounded feasibility probes when they add decisive evidence, but do not
+ask the researcher to implement substantial task components or continue
+probing after the question is answered. A useful, well-grounded subset
+is preferable to exhaustive coverage of every related framework.
 If a candidate fails a mandatory constraint, investigate alternatives or
 report the limitation rather than silently weakening the charter. Do not
 dictate the expected conclusion. Reuse earlier research rather than
@@ -507,10 +554,19 @@ def run_supervisor(
                     }
                 )
                 pending_budget_finish = False
+            # Finish-only phase: once the research budget is spent, the host exposes
+            # only finish_campaign. Remaining evidence is reused from handoffs already
+            # in hand; no further discovery or historical search is offered.
+            turn_tools = supervisor_tools(mode=state.mode)
+            if force_finish_on_budget and state.attempts_used >= state.attempts_max:
+                turn_tools = [
+                    tool for tool in turn_tools
+                    if tool["function"]["name"] == "finish_campaign"
+                ]
             create_kwargs: dict[str, Any] = {
                 "model": model,
                 "messages": messages,
-                "tools": supervisor_tools(mode=state.mode),
+                "tools": turn_tools,
                 "timeout": MODEL_TIMEOUT_SECONDS,
             }
             if provider_log_dir is not None:
@@ -569,16 +625,34 @@ def run_supervisor(
                             "review the handoff on a subsequent turn before finalizing"
                         ),
                     }
+                elif (
+                    force_finish_on_budget
+                    and state.attempts_used >= state.attempts_max
+                    and name != "finish_campaign"
+                ):
+                    output = {
+                        "ok": False,
+                        "error": (
+                            "research budget is exhausted; the only available tool is "
+                            "finish_campaign"
+                        ),
+                    }
                 elif isinstance(args, dict):
                     if name == "conduct_research":
                         research_started = True
                     output = run_tool(name, args)
                 else:
-                    output = None
-                output = output or {
-                    "ok": False,
-                    "error": "tool arguments must be one JSON object",
-                }
+                    output = _malformed_supervisor_tool_args(name)
+                if (
+                    force_finish_on_budget
+                    and state.attempts_used >= state.attempts_max
+                    and name == "finish_campaign"
+                    and output.get("ok") is False
+                ):
+                    output["correction"] = (
+                        "finish_campaign was rejected. Correct the listed errors and call "
+                        "finish_campaign again. No other tools are available."
+                    )
                 messages.append(
                     {
                         "role": "tool",
