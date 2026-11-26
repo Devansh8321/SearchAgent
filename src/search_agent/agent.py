@@ -594,12 +594,20 @@ def _submit_recovery(errors: list[dict[str, Any]], valid_indices: list[int]) -> 
     )
 
 
+# read_sandbox_file stays available in finalization only to register passages the
+# researcher already inspected (bash output is not citable); it is still budgeted by
+# max_reads and must not be used for new discovery.
+FINALIZE_TOOLS = frozenset({"submit", "read_sandbox_file"})
 FINALIZE_NOTICE = (
     "Research exploration is complete. Select your strongest verified findings, "
     "keep the investigation summary within schema limits, and submit. "
-    "No new discovery is permitted."
+    "If a passage you already inspected with bash must be cited, register it with "
+    "read_sandbox_file first. No new discovery is permitted."
 )
-FINALIZE_TOOL_REJECT = "tool not available in finalization phase; call submit"
+FINALIZE_TOOL_REJECT = (
+    "tool not available in finalization phase; call submit "
+    "(or read_sandbox_file to register an already-inspected passage)"
+)
 
 
 def _finalize_turn_count(max_turns: int) -> int:
@@ -1338,7 +1346,9 @@ def research(
                 purpose=purpose,
             )
             if in_finalize:
-                turn_tools = [t for t in turn_tools if t["function"]["name"] == "submit"]
+                turn_tools = [
+                    t for t in turn_tools if t["function"]["name"] in FINALIZE_TOOLS
+                ]
                 if not finalize_notice_sent:
                     messages.append({"role": "user", "content": FINALIZE_NOTICE})
                     finalize_notice_sent = True
@@ -1364,7 +1374,7 @@ def research(
                     {"role": "user", "content": "Continue with a tool call; finish with submit."}
                 )
             for call in message.tool_calls or []:
-                if in_finalize and call.function.name != "submit":
+                if in_finalize and call.function.name not in FINALIZE_TOOLS:
                     # Host-side enforcement: the model may still name a tool it was not offered.
                     output = {"ok": False, "error": FINALIZE_TOOL_REJECT}
                 else:

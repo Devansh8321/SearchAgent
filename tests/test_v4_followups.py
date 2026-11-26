@@ -272,3 +272,42 @@ def test_supervisor_finish_only_after_budget_exhaustion(tmp_path: Path):
     rejected = [m for m in tool_msgs if m.get("ok") is False and "correction" in m]
     assert rejected, "schema-invalid finish should carry a correction instruction"
     assert out["result"]["status"] == "incomplete_budget"
+
+
+def test_finalize_allows_registering_an_inspected_sandbox_file(tmp_path: Path):
+    """bash output is not citable; read_sandbox_file must stay usable in finalization."""
+    from tests.test_sandbox import FakeSandbox
+
+    sandbox = FakeSandbox(tmp_path / "workspace")
+    steps = [
+        ("bash", {"command": "git clone https://github.com/acme/codec repo"}),
+        ("search", {"query": "a", "source": "web"}),
+        ("search", {"query": "b", "source": "web"}),
+        ("search", {"query": "c", "source": "web"}),
+        ("search", {"query": "d", "source": "web"}),
+        ("search", {"query": "e", "source": "web"}),
+        ("search", {"query": "f", "source": "web"}),
+        ("read_sandbox_file", {"path": "/work/repo/decode.c"}),  # turn 8: finalize
+        findings_submit(quote="return n - 1;  /* drops the last frame */"),  # turn 9
+    ]
+    model = RecordingModel(steps)
+    result = research(
+        "Find the off-by-one in the frame helper.",
+        out_dir=tmp_path,
+        model="fake",
+        client=model,
+        purpose="evidence_collection",
+        max_turns=9,
+        sandbox=sandbox,
+        search=lambda query, source: [{"title": "x", "url": URL, "snippet": "y"}],
+        fetch=lambda url, blocked: (url, PAGE),
+        auto_embedder=False,
+    )
+    assert len(model.calls) == 9
+    assert set(model.calls[7]["tools"]) == {"read_sandbox_file", "submit"}
+    assert set(model.calls[8]["tools"]) == {"read_sandbox_file", "submit"}
+    transcript = json.loads((tmp_path / "transcript.json").read_text())
+    tool_msgs = [m["content"] for m in transcript if m["role"] == "tool"]
+    assert not any(FINALIZE_TOOL_REJECT in m for m in tool_msgs)
+    assert result["purpose"] == "evidence_collection"
+    assert len(result["findings"]) == 1
