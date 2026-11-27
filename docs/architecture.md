@@ -200,4 +200,5 @@ Canonical JSON Schemas live under [`schemas/`](../schemas/):
 - **No guaranteed technical correctness or originality:** Host validation proves provenance and structural integrity, not scientific validity or benchmark novelty.
 - **No V5D binary transfer / target preflight:** Binary artifacts cannot be transferred out of the research sandbox; tasks requiring unavailable acquired binaries must be marked `blocked` or `incomplete_budget`.
 - **No sandbox-wide network source policy:** `--block` filters researcher search/fetch URLs, not arbitrary outbound connections inside the Docker container.
+- **No automated cross-primary-source corroboration enforcement:** The host verifies that each cited source exists and matches its quote, and `submit_quality_review` asks the reviewer to assess `source_independence`, but there is no programmatic host-level enforcement requiring independent corroboration across multiple distinct primary source types/domains yet.
 - **No full-V5 checkpoint resume:** Full-V5 checkpoints record gate state for inspection/debugging, but resuming a full-V5 campaign from a checkpoint is explicitly rejected.
