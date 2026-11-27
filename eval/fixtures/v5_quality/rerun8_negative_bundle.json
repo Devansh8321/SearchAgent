@@ -590,11 +590,11 @@
     ],
     "resource_proposal": {
       "basis": "mixed",
-      "cpu_cores": 4,
+      "cpu_limit": 4,
       "disk_mib": 2048,
       "evidence_indices": [],
       "gpu_required": false,
-      "memory_mib": 4096,
+      "memory_mib_limit": 4096,
       "probe_indices": [
         1
       ],

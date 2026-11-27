@@ -12,12 +12,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from test_planner_brief import SAMPLE_CHARTER
 from test_v5bc_contract import _v5_payload
 
 from search_agent.agent import ResearchError
 from search_agent.campaign import CampaignCatalog
 from search_agent.finish import verify_campaign_output
+from search_agent.planner import canonical_brief_sha256
 from search_agent.probes import ExecutionStore
 from search_agent.quality_gate import (
     CANDIDATE_ID,
@@ -38,6 +38,9 @@ from search_agent.supervisor import (
     run_supervisor,
     supervisor_tools,
 )
+from tests.brief_fixtures import load_brief
+
+SAMPLE_CHARTER = load_brief("vpp-training")
 
 # ---------------------------------------------------------------------------
 # Fixtures and fakes
@@ -163,7 +166,7 @@ def vpp_campaign(tmp_path: Path):
             {
                 "run_id": "run-v5-1",
                 "outcome": "findings_accepted",
-                "contract_version": "5.0",
+                "contract_version": "5.1",
                 "sandbox_env": {"image": "python:3.12-bookworm"},
             }
         )
@@ -241,7 +244,7 @@ def vpp_campaign(tmp_path: Path):
 
 def _run(tmp_path, env, responses, **overrides):
     kwargs = dict(
-        charter=SAMPLE_CHARTER,
+        planner_brief=SAMPLE_CHARTER,
         campaign_id="camp-v5",
         model="fake",
         client=ScriptedClient(responses),
@@ -250,7 +253,6 @@ def _run(tmp_path, env, responses, **overrides):
         max_supervisor_turns=6,
         review_tail_turns=4,
         campaigns_dir=env.campaigns_dir,
-        contract_version="v5",
         return_unvalidated_on_exhaustion=True,
     )
     kwargs.update(overrides)
@@ -299,9 +301,38 @@ def test_single_sufficient_run_reaches_approval(tmp_path, vpp_campaign):
     assert out["result"]["quality_review_binding"]["decision"] == "pass"
     assert out["result"]["quality_review_binding"]["revision"] == 1
     assert out["quality_gate"]["phase"] == PHASE_FINALIZE
+    finished = out["result"]
+    assert finished["contract_version"] == "5.1"
+    assert finished["planner_brief_sha256"] == canonical_brief_sha256(SAMPLE_CHARTER)
+    assert len(finished["verified_sources"]) == 1
+    assert len(finished["verified_probes"]) == 1
+    assert finished["target_environment"]["preflight_status"] == "not_performed"
+    assert finished["target_environment"]["target_image"] == (
+        SAMPLE_CHARTER["environment_contract"]["base_image"]
+    )
+    assert finished["research_environment"]["distinct_images"] == ["python:3.12-bookworm"]
+    assert finished["run_config"] == {
+        "max_research_runs": 3,
+        "max_supervisor_turns": 6,
+        "review_tail_turns": 4,
+    }
+    assert finished["same_brief_history"] == {
+        "brief_sha256": canonical_brief_sha256(SAMPLE_CHARTER),
+        "prior_campaign_ids": [],
+        "rejected": [],
+    }
     saved = tmp_path / "single.json"
     saved.write_text(json.dumps(out, indent=2))
     assert verify_campaign_output(saved, vpp_campaign.campaigns_dir) == []
+
+    tampered = copy.deepcopy(out)
+    tampered["result"]["planner_brief_sha256"] = "0" * 64
+    tampered_path = tmp_path / "tampered.json"
+    tampered_path.write_text(json.dumps(tampered, indent=2))
+    assert any(
+        "planner_brief_sha256 mismatch" in e
+        for e in verify_campaign_output(tampered_path, vpp_campaign.campaigns_dir)
+    )
 
 
 def test_repair_after_failed_finalization_requires_fresh_review(tmp_path, vpp_campaign):
@@ -587,7 +618,7 @@ def test_tail_exhaustion_raises_without_opt_in(tmp_path, vpp_campaign):
 def test_full_v5_checkpoint_resume_is_rejected(tmp_path, vpp_campaign):
     ckpt = tmp_path / "v5.checkpoint.json"
     ckpt.write_text(json.dumps({"campaign_id": "camp-v5", "contract_version": "5.0"}))
-    with pytest.raises(ValueError, match="full-V5 checkpoint resume is not supported"):
+    with pytest.raises(ValueError, match="checkpoint resume is not supported"):
         _run(
             tmp_path,
             vpp_campaign,
@@ -647,7 +678,7 @@ def test_full_v5_system_prompt_and_tools_describe_gate(tmp_path, vpp_campaign):
     assert "DELEGATION AND PROPORTIONAL RESEARCH" not in SUPERVISOR_SYSTEM_V5
     tools = {
         t["function"]["name"]: t["function"]
-        for t in supervisor_tools(mode="planner", contract_version="v5")
+        for t in supervisor_tools()
     }
     assert {DRAFT_TOOL, REVIEW_TOOL, FINISH_TOOL} <= set(tools)
     assert tools[FINISH_TOOL]["parameters"]["required"] == ["candidate_id", "revision"]
@@ -789,5 +820,77 @@ def test_ready_without_any_completed_investigation_is_not_finalized(tmp_path, vp
     )
     finish = _tool_results(out, FINISH_TOOL)[0]
     assert finish["ok"] is False
-    assert any("requires at least one completed research investigation" in e for e in finish["errors"])
+    assert any(
+        "requires at least one completed research investigation" in e for e in finish["errors"]
+    )
     assert out["validated"] is False
+
+
+# ---------------------------------------------------------------------------
+# Strict offline verification: each tamper must be reported, never silently accepted.
+# ---------------------------------------------------------------------------
+
+
+def _approved_output(tmp_path, vpp_campaign):
+    out = _run(
+        tmp_path,
+        vpp_campaign,
+        [
+            [("conduct_research", {"brief": "Establish VPP train/eval mechanism."})],
+            [(DRAFT_TOOL, vpp_campaign.good)],
+            [(REVIEW_TOOL, _review(1, "pass"))],
+            [(FINISH_TOOL, FINISH_REF_1)],
+        ],
+    )
+    assert out["validated"] is True
+    return out
+
+
+def _verify_tampered(tmp_path, vpp_campaign, out, name):
+    path = tmp_path / name
+    path.write_text(json.dumps(out, indent=2))
+    return verify_campaign_output(path, vpp_campaign.campaigns_dir)
+
+
+def test_offline_verify_detects_requirement_inventory_tamper(tmp_path, vpp_campaign):
+    out = _approved_output(tmp_path, vpp_campaign)
+    tampered = copy.deepcopy(out)
+    inv = tampered["result"]["requirement_inventory"]
+    target = next(row for row in inv if row["mandatory"])
+    target["mandatory"] = False
+    errors = _verify_tampered(tmp_path, vpp_campaign, tampered, "inv.json")
+    assert errors, "inventory edit must not verify"
+    assert any("inventory" in e for e in errors)
+
+
+def test_offline_verify_detects_review_binding_revision_tamper(tmp_path, vpp_campaign):
+    out = _approved_output(tmp_path, vpp_campaign)
+    tampered = copy.deepcopy(out)
+    tampered["result"]["quality_review_binding"]["revision"] = 2
+    errors = _verify_tampered(tmp_path, vpp_campaign, tampered, "binding.json")
+    assert errors, "review binding edit must not verify"
+
+
+def test_offline_verify_detects_probe_quote_tamper(tmp_path, vpp_campaign):
+    out = _approved_output(tmp_path, vpp_campaign)
+    tampered = copy.deepcopy(out)
+    tampered["result"]["local_probes"][0]["output_quote"] = "deterministic:  True"
+    errors = _verify_tampered(tmp_path, vpp_campaign, tampered, "probe.json")
+    assert errors, "probe quote edit must not verify"
+
+
+def test_offline_verify_detects_source_bytes_tamper(tmp_path, vpp_campaign):
+    out = _approved_output(tmp_path, vpp_campaign)
+    run_dir = tmp_path / "runs" / "run-v5-1"
+    source_file = next((run_dir / "sources").glob("*.txt"))
+    source_file.write_text("Unrelated text that no longer contains the quoted passage.")
+    errors = verify_campaign_output(
+        _write(tmp_path, out, "source.json"), vpp_campaign.campaigns_dir
+    )
+    assert errors, "a changed stored source must not verify"
+
+
+def _write(tmp_path, out, name):
+    path = tmp_path / name
+    path.write_text(json.dumps(out, indent=2))
+    return path

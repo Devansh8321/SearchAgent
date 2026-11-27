@@ -32,16 +32,16 @@ from typing import Any
 from .agent import ResearchError
 from .campaign import CampaignCatalog
 from .finish import (
-    FINISH_SCHEMA_LEGACY,
-    finish_schema_for_mode,
+    finish_schema,
     validate_finish_payload,
     verify_cross_run_probes,
     verify_cross_run_sources_with_metadata,
 )
+from .history import format_same_brief_history
 from .llm import chat_completions_create
 from .planner import (
     build_requirement_inventory,
-    canonical_charter_sha256,
+    canonical_brief_sha256,
     validate_planner_brief,
 )
 from .probes import ExecutionError, ExecutionResolver
@@ -64,8 +64,8 @@ from .quality_gate import (
     structural_errors,
 )
 from .run_meta import (
-    is_v5_contract,
-    normalize_contract_version,
+    CAMPAIGN_BUDGET_DEFAULTS,
+    CANONICAL_CONTRACT_VERSION,
     output_contract_version,
 )
 from .sources import SourceError
@@ -73,19 +73,13 @@ from .sources import SourceError
 ConductResearch = Callable[[str], dict[str, Any]]
 
 # Back-compat alias for imports/tests that still reference FINISH_SCHEMA.
-FINISH_SCHEMA = FINISH_SCHEMA_LEGACY
-
-
-def _finish_payload_problem(
-    code: str, *, mode: str = "legacy", contract_version: str = "v4"
-) -> dict[str, Any]:
+def _finish_payload_problem(code: str) -> dict[str, Any]:
     """Distinct host feedback for empty or output-truncated finish_campaign calls.
 
     These calls never reach schema validation, so the reply names the required
     fields directly instead of reporting a long list of "missing" errors.
     """
-    norm = normalize_contract_version(contract_version)
-    schema = finish_schema_for_mode(mode, contract_version=norm)
+    schema = finish_schema()
     fields = ", ".join(str(f) for f in (schema.get("required") or []))
     if code == EMPTY_FINISH_PAYLOAD:
         message = (
@@ -102,13 +96,10 @@ def _finish_payload_problem(
     return {"ok": False, "error_code": code, "errors": [message]}
 
 
-def _malformed_supervisor_tool_args(
-    tool_name: str, *, mode: str = "legacy", contract_version: str = "v4"
-) -> dict[str, Any]:
+def _malformed_supervisor_tool_args(tool_name: str) -> dict[str, Any]:
     """Host feedback when a supervisor tool call's arguments are not valid JSON."""
-    norm = normalize_contract_version(contract_version)
     if tool_name == "finish_campaign":
-        schema = finish_schema_for_mode(mode, contract_version=norm)
+        schema = finish_schema()
         req = list(schema.get("required") or [])
         required_fields = (
             ", ".join(req[:-1]) + f", and {req[-1]}" if len(req) > 1 else ", ".join(req)
@@ -158,92 +149,10 @@ def _malformed_supervisor_tool_args(
         )
     return reply
 
-SUPERVISOR_SYSTEM = """ROLE
-You direct a research campaign for a downstream terminal-task Author Agent.
-Treat the supplied planner specification (or legacy objective) as the governing
-charter. Your researchers conduct bounded investigations; you decide how to
-combine and extend them and author one coherent final research handoff.
-You never write instruction.md, environment layout, solution, tests,
-Dockerfiles, or verifier logic.
-
-PLANNING
-Preserve all mandatory mechanisms and constraints when a planner charter is
-supplied. Research questions are directions to explore, not a fixed sequence
-of calls. Requested materials indicate what evidence or resources may be
-needed. Evaluate plausible candidate systems or cases for relevance, evidence,
-constraints, and constructibility. Do not require an actual reported bug when
-a supported faithful reduction is appropriate; label a proposed fault or
-synthetic fixture as a design proposal, never a discovered real incident.
-Do not repeat broad research briefs without explaining what new evidence is
-needed for constructibility.
-
-TOOLS
-- conduct_research(brief): run one investigation; the tool response includes
-  findings, investigation_summary or failure, plus remaining budget.
-- search_campaign_evidence(query): optional — read stored campaign passages when
-  findings need source-level context. Not live web search.
-- finish_campaign(...): submit your authored seed when READY or budget is exhausted.
-
-DELEGATION AND REVIEW
-After each handoff, assess what is established, what material was inspected,
-and what gaps matter to the charter. Form the next targeted brief around a
-specific question, mechanism, material or feasibility uncertainty. Carry
-forward relevant prior leads and encourage historical evidence retrieval
-when it helps; ask for fresh verification when necessary. Seek repository
-inspection or bounded probes where they resolve meaningful uncertainty.
-Scope each delegated investigation around a consequential uncertainty
-in the planner charter. Specify the outcome to establish and relevant
-constraints, rather than an exhaustive list of repositories, files,
-experiments or observations to collect. Encourage code inspection and
-bounded feasibility probes when they add decisive evidence, but do not
-ask the researcher to implement substantial task components or continue
-probing after the question is answered. A useful, well-grounded subset
-is preferable to exhaustive coverage of every related framework.
-If a candidate fails a mandatory constraint, investigate alternatives or
-report the limitation rather than silently weakening the charter. Do not
-dictate the expected conclusion. Reuse earlier research rather than
-rediscovering it. Use search_campaign_evidence when original passages
-would materially improve your decision, not automatically after each run.
-
-GROUNDED SYNTHESIS
-Prefer one concrete technical problem in an identifiable system,
-repository, or demonstrated shared mechanism. Preserve the product,
-version, environment, and failure conditions supported by each source.
-Evidence about one product does not establish the same behavior in
-another. Combine findings across systems only when the sources
-support that relationship, or explicitly preserve their distinct
-contexts without asserting a shared failure. Before finalizing, make
-sure each material claim is supported by evidence applicable to it.
-Narrow, qualify, or omit unsupported details rather than generalize.
-
-SYNTHESIS AND HANDOFF
-Preserve the applicable system, version, environment and triggering
-conditions of evidence. Distinguish established facts, supplied
-requirements, proposed construction choices, and estimates. Describe the
-professional goal, initial state, substantive difficulty, dependent work
-and independently observable completion conditions when finishing; leave
-implementation, solver instructions, solutions and verifiers to the Author
-Agent. Do not claim files have been acquired or inspected unless that is
-established. Supervisor notes are not evidence; quotes must resolve to
-preserved sources.
-
-COMPLETION
-Assess coverage of required mechanisms and constraints, relevant research
-questions and requested materials when a planner charter is present. Finish
-when there is a coherent, adequately grounded and plausibly constructible
-candidate meeting mandatory requirements. Do not require every optional
-question to be answered or all conceivable related material to be found.
-Do not mark READY with unresolved essential evidence or material gaps.
-When budget is exhausted, return the strongest defensible draft and concrete
-limitations. Use ready if the last investigation established readiness;
-otherwise use incomplete_budget or blocked as appropriate. Never invent
-missing facts. Confidence is qualitative sufficiency, not a probability.
-"""
-
 SUPERVISOR_SYSTEM_V5 = """ROLE
 You direct bounded technical research and synthesize one concrete, grounded,
 constructible task seed for a downstream Author Agent. Preserve the frozen
-planner charter and host requirement inventory without weakening mandatory
+planner brief and host requirement inventory without weakening mandatory
 mechanisms or constraints. You do not implement the final task, reference
 solution, tests, Dockerfiles, or verifier logic.
 
@@ -271,6 +180,41 @@ submit_quality_review -> (revision | finalize). Only the tools for the current
 phase are available. Make at most one phase-changing call per response; a draft,
 review, or finish cannot be combined with research or with each other in one
 response.
+
+CROSS-CAMPAIGN RESEARCH EXPLORATION
+The host may supply SAME-BRIEF HISTORY for this exact brief. It lists primary materials
+selected by earlier verified ready campaigns, the research directions earlier campaigns
+investigated with the dispositions their researchers recorded, meaningful observations, and
+any reasons given for rejection. Nonready earlier campaigns appear too; their leads guide
+exploration but establish nothing.
+
+Use this context to see which parts of the research landscape are already covered:
+previously selected implementations or cases, investigated directions, established
+observations and limitations, rejected alternatives and their reasons, and complementary or
+underexplored directions. Choose investigations likely to establish different qualifying
+primary materials that meaningfully inform the supplied task blueprint. Separate prior primary
+cases from reusable background references, and delegate toward implementations or concrete
+cases that can satisfy the same obligations.
+
+Preserve the professional objective, selected skills, all mandatory workflows, material
+strategy, required acceptance conditions and execution boundaries. Elaborate open construction
+choices; do not change fixed obligations to make a new source fit. Do not reproduce a prior
+selection mechanically, and never prefer novelty over fitness, evidence, or fidelity.
+
+In each relevant delegation, state the complementary direction and what observation would
+establish that the material qualifies. Include relevant earlier observations or rejection
+reasons only as clearly marked historical leads. Only a recorded reason may be relayed as a
+reason; never infer one from absence. After each research handoff, adapt the next investigation
+to actual findings, unresolved causal questions, construction needs, and remaining budget. If an
+avenue proves incompatible, redirect using that reason. Do not infer global source exhaustion
+from one failed query or from exhausted local budget.
+
+History is navigation guidance, not evidence. Prior choices are guidance, not an exclusion list:
+reuse necessary background documentation and unique indispensable primary sources. Re-establish
+every consequential claim through this campaign's own verified sources or probes, and never cite
+a prior campaign's IDs. Do not manufacture novelty or pursue variety at the expense of technical
+grounding. When no suitable qualifying alternative is established, preserve the well-grounded
+choice and report the specific diversity limitation without overstating source scarcity.
 
 PROGRESSIVE RESEARCH DELEGATION
 Treat available research attempts as an opportunity to progressively deepen
@@ -306,7 +250,7 @@ Do not exhaust attempts mechanically. Stop when remaining research is
 unlikely to materially improve the seed, when uncertainty belongs to normal
 author-stage implementation, or when the host budget requires drafting.
 Explain why the consequential prerequisites are adequately grounded, or
-preserve the unresolved gaps honestly. Do not weaken the frozen charter.
+preserve the unresolved gaps honestly. Do not weaken the frozen planner brief.
 
 Do not combine observations from incompatible sandbox environments as if
 from one configuration. Exclude benchmark-instance answers from independent
@@ -334,7 +278,7 @@ cannot be fixed with existing evidence, and additional research only for one
 consequential, specific uncertainty. Every revision needs its own review.
 
 AUTHOR-READY SYNTHESIS
-Design one concrete, grounded task consistent with the frozen charter. Internal
+Design one concrete, grounded task consistent with the frozen planner brief. Internal
 blueprint fields describe the technical mechanism, intended failure or
 challenge, and construction plan. Verify that the initial conditions and
 triggering operations actually imply the stated observable behavior, or that
@@ -356,11 +300,18 @@ facts, observed results, and hypothetical designs.
   and estimates from measured results), material_kind, material_rationale, and
   private_answer_materials descriptions (not completed solutions).
 - materials: canonical inventory with stable material_id slugs, origins, and
-  explicit visibility (solver_visible, author_only, verifier_only). Keep
-  artifacts=[] prior to V5D and explain material disposition in artifact_gap.
+  explicit visibility (solver_visible, author_only, verifier_only). Set optional
+  research_role: primary (a researched source or case that informs a concrete
+  construction choice; it must link verified evidence or a probe), background
+  (shared reference material), or constructed (author-built fixture or synthetic
+  design). Keep artifacts=[] prior to V5D and explain material disposition in
+  artifact_gap.
 - resource_proposal, runtime_dependencies, required_tools: justified target
-  proposals; distinguish observed research sandbox limits from proposed target
-  allocations and unverified target installability.
+  proposals. resource_proposal.cpu_limit and memory_mib_limit are execution
+  ceilings that must fit the frozen environment_contract limits; cpu_request and
+  memory_mib_request, when given, are reservations that must not exceed them.
+  Distinguish observed research sandbox limits from proposed target allocations
+  and unverified target installability.
 - pitfalls, author_next_steps (implementation, fixture creation, calibration,
   private reference generation, and final validation; identify any remaining
   research prerequisites separately), limitations, open_gaps (blocking vs
@@ -380,7 +331,7 @@ independence, public solvability and disclosure, meaningful solver work,
 independent acceptance, and material/runtime coherence. Resolve essential
 contradictions; do not confuse valid provenance or populated coverage with
 semantic sufficiency. Nonessential uncertainty and normal author-stage
-implementation/calibration may remain. Preserve mandatory charter obligations
+implementation/calibration may remain. Preserve mandatory planner brief obligations
 and submit status='incomplete_budget' or 'blocked' with concrete open_gaps
 when essential prerequisites remain unresolved.
 
@@ -403,7 +354,7 @@ Review the actual causal/input-output premise, evidence applicability and source
 independence; meaningful dependent solver work; public solvability and combined
 disclosure across draft_instruction and solver-visible materials; independent
 verification including discriminating behaviors; material/runtime consistency
-and readiness under the frozen charter.
+and readiness under the frozen planner brief.
 
 Compare the proposed mechanism with what the recorded probes actually did,
 including counterexamples. Distinguish a supported design from a measurement.
@@ -418,13 +369,41 @@ Do not turn ordinary Author Agent construction/calibration into research
 prerequisites. Do not add arbitrary complexity or invent evidence.
 
 Call submit_quality_review with candidate_id, revision, decision (pass, revise,
-or unresolved), one assessment for each of the six dimensions
+or unresolved), one assessment for each of the seven dimensions
 (causal_and_evidence, source_independence, solver_work,
 public_solvability_leakage, verification_constructibility,
-readiness_and_research_efficiency), additional_research_needed with research_gap
-when true, and an overall summary. Approve only when the technical premise and
-construction/verification strategy are adequately supported, or the candidate is
-an honest nonready handoff.
+readiness_and_research_efficiency, charter_and_workflow_fidelity), additional_research_needed
+with research_gap when true, and an overall summary. Approve only when the technical
+premise and construction/verification strategy are adequately supported, or the
+candidate is an honest nonready handoff.
+
+CHARTER AND WORKFLOW FIDELITY
+Compare the exact saved candidate against the complete original frozen
+planner brief, not just the candidate's coverage assessments. Verify that
+scope, professional goal, every supplied blueprint field, sampled skills,
+all selected workflows, anchors, scene axes, execution boundary, materials
+and independent acceptance obligations are faithfully preserved.
+
+For each consequential workflow, inspect whether the public assignment,
+materials, dependent solver work, deliverables and verifier design together
+make the capability necessary to complete the task. Identify missing or
+weakened obligations with precise candidate paths and requirement IDs.
+
+Allow technically justified rewording, choices of implementations, concrete
+fixture parameters and other permitted specializations. Compare actual
+material choices and their influence on the proposed blueprint, not text
+similarity. Do not treat a legitimate new source or case as scope drift.
+Reject unsupported material claims or weakened obligations made in pursuit
+of diversity. A repeated primary material is not itself a quality failure;
+when no suitable alternative is established, record the limitation. Do not require
+literal wording, identical benchmark constants, an arbitrary defect count
+or one specific repair. Flag unrelated solver obligations, unsupported
+causal claims, solution leakage and inconsistent construction choices.
+
+Review whether unresolved evidence requirements or research questions are
+actually blocking. Request focused research when it would materially
+resolve a consequential uncertainty and the host permits it; otherwise
+revise with existing records or record honest nonready status.
 """
 
 MODEL_TIMEOUT_SECONDS = 120
@@ -450,46 +429,13 @@ def _tool(name: str, description: str, properties: dict[str, Any], required: lis
     }
 
 
-def supervisor_tools(
-    *, mode: str = "legacy", contract_version: str = "v4"
-) -> list[dict[str, Any]]:
-    """Supervisor tools. V4 exposes 3 tools; V5 adds exact lookup & bounded discovery."""
-    norm = normalize_contract_version(contract_version)
-    v5_mode = is_v5_contract(norm)
-    schema = finish_schema_for_mode(mode, contract_version=norm)
+def supervisor_tools() -> list[dict[str, Any]]:
+    """Tools offered to the V5.1 supervisor. QualityGate filters them per phase and turn."""
+    schema = finish_schema()
     finish_props = {
         key: schema["properties"][key] for key in schema["required"] if key in schema["properties"]
     }
-    finish_desc = (
-        "Submit the supervisor-authored final research handoff using evidence across "
-        "research runs. Include domain/problem, cited evidence, status, confidence and "
-        "open_gaps."
-    )
-    if norm == "v5":
-        finish_desc = (
-            "Submit the consolidated V5 author-ready task seed using authorized campaign "
-            "sources and execution probes. Account for every frozen requirement in "
-            "requirement_coverage with status and basis, declare canonical materials with "
-            "visibility, specify task_blueprint (with solver dependent_work and "
-            "independent acceptance_evidence), solvable non-leaking seed.draft_instruction, "
-            "resource_proposal, runtime_dependencies, required_tools, pitfalls, "
-            "author_next_steps (author construction/calibration work), limitations, and "
-            "open_gaps (blocking vs nonblocking). Never invent citations or probes."
-        )
-    elif mode == "planner":
-        finish_desc += (
-            " Also include requirement_coverage, materials, and construction_direction"
-            + (" (plus local_probes)." if v5_mode else ".")
-            + " Use ready only when mandatory mechanisms/constraints are supported and at "
-            "least one primary material is referenced; otherwise incomplete_budget or "
-            "blocked. Never invent missing technical facts."
-        )
-    else:
-        finish_desc += (
-            " Use ready when READY; incomplete_budget at the attempt ceiling; blocked when "
-            "further progress is obstructed. Never invent missing technical facts."
-        )
-    tools = [
+    return [
         _tool(
             "conduct_research",
             "Run one bounded evidence-collection investigation for the current campaign. "
@@ -513,127 +459,95 @@ def supervisor_tools(
             },
             ["query"],
         ),
-    ]
-    if v5_mode:
-        tools.extend(
-            [
-                _tool(
-                    "get_research_record",
-                    "Exact bounded lookup of one authorized campaign source or Bash execution "
-                    "record by (run_id, record_type, record_id), including records from failed "
-                    "research runs. Use to inspect exact command output or source text before "
-                    "citing in finish_campaign.",
-                    {
-                        "run_id": {"type": "string"},
-                        "record_type": {"type": "string", "enum": ["source", "execution"]},
-                        "record_id": {"type": "string"},
-                        "segment_index": {"type": "integer", "minimum": 0},
-                        "offset": {"type": "integer", "minimum": 0},
-                        "max_chars": {"type": "integer", "minimum": 100, "maximum": 24000},
-                    },
-                    ["run_id", "record_type", "record_id"],
-                ),
-                _tool(
-                    "list_research_records",
-                    "List authorized source and execution record IDs in this campaign with "
-                    "bounded previews and pagination. Use to discover recoverable IDs from "
-                    "prior or failed research runs before calling get_research_record.",
-                    {
-                        "run_id": {"type": "string"},
-                        "record_type": {"type": "string", "enum": ["source", "execution"]},
-                        "limit": {"type": "integer", "minimum": 1, "maximum": 50},
-                        "offset": {"type": "integer", "minimum": 0},
-                    },
-                    [],
-                ),
-            ]
-        )
-    if norm == "v5":
-        # Full V5: the seed is persisted by draft_campaign; finish references it.
-        tools.append(
-            _tool(
-                "draft_campaign",
-                "Persist the complete 18-field V5 author-ready seed as the current "
-                "candidate revision. Validates structure and returns candidate_id, "
-                "revision and fingerprint. The next turn is a host-injected quality "
-                "review of this exact revision. Never invent citations or probes.",
-                finish_props,
-                list(schema["required"]),
-            )
-        )
-        tools.append(
-            _tool(
-                "submit_quality_review",
-                "Submit the critical quality review of the saved candidate revision. "
-                "Decision pass approves finalization; revise requests a new draft; "
-                "unresolved means the problem needs an honest nonready handoff. "
-                "Assess all six dimensions. Request research only with a specific "
-                "research_gap.",
-                {
-                    "candidate_id": {"type": "string"},
-                    "revision": {"type": "integer", "minimum": 1},
-                    "decision": {"type": "string", "enum": list(REVIEW_DECISIONS)},
-                    "assessments": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "dimension": {
-                                    "type": "string",
-                                    "enum": list(REVIEW_DIMENSIONS),
-                                },
-                                "assessment": {
-                                    "type": "string",
-                                    "enum": list(REVIEW_ASSESSMENTS),
-                                },
-                                "finding": {"type": "string"},
-                                "evidence_refs": {
-                                    "type": "array",
-                                    "items": {"type": "string"},
-                                },
-                                "recommended_action": {"type": "string"},
-                            },
-                            "required": ["dimension", "assessment", "finding"],
-                        },
-                    },
-                    "additional_research_needed": {"type": "boolean"},
-                    "research_gap": {"type": "string"},
-                    "summary": {"type": "string"},
-                },
-                [
-                    "candidate_id",
-                    "revision",
-                    "decision",
-                    "assessments",
-                    "additional_research_needed",
-                    "summary",
-                ],
-            )
-        )
-        tools.append(
-            _tool(
-                "finish_campaign",
-                "Finalize the persisted candidate revision named by candidate_id and "
-                "revision. Allowed only after an eligible quality review of that exact "
-                "revision. Takes no seed fields; the host validates and returns the "
-                "final result.",
-                {
-                    "candidate_id": {"type": "string"},
-                    "revision": {"type": "integer", "minimum": 1},
-                },
-                ["candidate_id", "revision"],
-            )
-        )
-        return tools
-    tools.append(
         _tool(
-            "finish_campaign",
-            finish_desc,
+            "get_research_record",
+            "Exact bounded lookup of one authorized campaign source or Bash execution "
+            "record by (run_id, record_type, record_id), including records from failed "
+            "research runs. Use to inspect exact command output or source text before "
+            "citing in finish_campaign.",
+            {
+                "run_id": {"type": "string"},
+                "record_type": {"type": "string", "enum": ["source", "execution"]},
+                "record_id": {"type": "string"},
+                "segment_index": {"type": "integer", "minimum": 0},
+                "offset": {"type": "integer", "minimum": 0},
+                "max_chars": {"type": "integer", "minimum": 100, "maximum": 24000},
+            },
+            ["run_id", "record_type", "record_id"],
+        ),
+        _tool(
+            "list_research_records",
+            "List authorized source and execution record IDs in this campaign with "
+            "bounded previews and pagination. Use to discover recoverable IDs from "
+            "prior or failed research runs before calling get_research_record.",
+            {
+                "run_id": {"type": "string"},
+                "record_type": {"type": "string", "enum": ["source", "execution"]},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                "offset": {"type": "integer", "minimum": 0},
+            },
+            [],
+        ),
+        _tool(
+            "draft_campaign",
+            "Persist the complete 18-field V5 author-ready seed as the current "
+            "candidate revision. Validates structure and returns candidate_id, "
+            "revision and fingerprint. The next turn is a host-injected quality "
+            "review of this exact revision. Never invent citations or probes.",
             finish_props,
             list(schema["required"]),
-        )
-    )
-    return tools
+        ),
+        _tool(
+            "submit_quality_review",
+            "Submit the critical quality review of the saved candidate revision. "
+            "Decision pass approves finalization; revise requests a new draft; "
+            "unresolved means the problem needs an honest nonready handoff. "
+            "Assess all seven dimensions. Request research only with a specific "
+            "research_gap.",
+            {
+                "candidate_id": {"type": "string"},
+                "revision": {"type": "integer", "minimum": 1},
+                "decision": {"type": "string", "enum": list(REVIEW_DECISIONS)},
+                "assessments": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "dimension": {"type": "string", "enum": list(REVIEW_DIMENSIONS)},
+                            "assessment": {"type": "string", "enum": list(REVIEW_ASSESSMENTS)},
+                            "finding": {"type": "string"},
+                            "evidence_refs": {"type": "array", "items": {"type": "string"}},
+                            "recommended_action": {"type": "string"},
+                        },
+                        "required": ["dimension", "assessment", "finding"],
+                    },
+                },
+                "additional_research_needed": {"type": "boolean"},
+                "research_gap": {"type": "string"},
+                "summary": {"type": "string"},
+            },
+            [
+                "candidate_id",
+                "revision",
+                "decision",
+                "assessments",
+                "additional_research_needed",
+                "summary",
+            ],
+        ),
+        _tool(
+            "finish_campaign",
+            "Finalize the persisted candidate revision named by candidate_id and "
+            "revision. Allowed only after an eligible quality review of that exact "
+            "revision. Takes no seed fields; the host validates and returns the "
+            "final result.",
+            {
+                "candidate_id": {"type": "string"},
+                "revision": {"type": "integer", "minimum": 1},
+            },
+            ["candidate_id", "revision"],
+        ),
+    ]
 
 
 class SupervisorState:
@@ -643,16 +557,13 @@ class SupervisorState:
         self,
         *,
         campaign_id: str,
-        objective: str,
+        planner_brief: dict[str, Any],
+        brief_sha256: str,
         attempts_max: int,
-        charter: dict[str, Any] | None = None,
-        contract_version: str = "v4",
     ) -> None:
         self.campaign_id = campaign_id
-        self.objective = objective
-        self.charter = charter
-        self.mode = "planner" if charter is not None else "legacy"
-        self.contract_version = normalize_contract_version(contract_version)
+        self.planner_brief = planner_brief
+        self.brief_sha256 = brief_sha256
         self.attempts_max = attempts_max
         self.attempts_used = 0
         self.candidate_direction: str | None = None
@@ -667,9 +578,8 @@ class SupervisorState:
     def to_dict(self) -> dict[str, Any]:
         data = {
             "campaign_id": self.campaign_id,
-            "objective": self.objective,
-            "mode": self.mode,
-            "contract_version": self.contract_version,
+            "contract_version": output_contract_version(CANONICAL_CONTRACT_VERSION),
+            "planner_brief_sha256": self.brief_sha256,
             "candidate_direction": self.candidate_direction,
             "supporting_refs": list(self.supporting_refs),
             "open_gaps": list(self.open_gaps),
@@ -681,8 +591,7 @@ class SupervisorState:
             "run_envelopes": list(self.run_envelopes),
             "finished": self.finished,
         }
-        if self.charter is not None:
-            data["charter"] = self.charter
+        data["planner_brief"] = self.planner_brief
         return data
 
     def update_from_envelope(self, envelope: dict[str, Any]) -> None:
@@ -718,6 +627,7 @@ class SupervisorState:
     def snapshot_for_model(self) -> dict[str, Any]:
         data = self.to_dict()
         data.pop("run_envelopes", None)
+        data.pop("planner_brief", None)
         recent: list[dict[str, Any]] = []
         for env in self.run_envelopes[-5:]:
             row: dict[str, Any] = {
@@ -728,10 +638,9 @@ class SupervisorState:
                 "investigation_summary": env.get("investigation_summary"),
                 "error": env.get("error"),
             }
-            if is_v5_contract(self.contract_version):
-                row["local_probes"] = env.get("local_probes") or []
-                row["executions_recorded"] = env.get("executions_recorded") or []
-                row["sources_fetched"] = env.get("sources_fetched") or []
+            row["local_probes"] = env.get("local_probes") or []
+            row["executions_recorded"] = env.get("executions_recorded") or []
+            row["sources_fetched"] = env.get("sources_fetched") or []
             recent.append(row)
         data["recent_runs"] = recent
         data["runs_used"] = self.attempts_used
@@ -746,137 +655,79 @@ class SupervisorState:
         return out
 
 
+def mission_statement(brief: dict[str, Any]) -> str:
+    """Campaign objective derived from the upstream scope and professional goal."""
+    return f"{brief['scope']}\n\n{brief['professional_goal']}"
+
+
 def run_supervisor(
-    objective: str | None = None,
     *,
+    planner_brief: dict[str, Any],
     campaign_id: str,
     model: str,
     client: Any,
     conduct_research: ConductResearch,
-    charter: dict[str, Any] | None = None,
-    max_research_runs: int = 4,
-    max_supervisor_turns: int = 24,
+    max_research_runs: int = CAMPAIGN_BUDGET_DEFAULTS["max_research_runs"],
+    max_supervisor_turns: int = CAMPAIGN_BUDGET_DEFAULTS["max_supervisor_turns"],
     checkpoint_path: Path | None = None,
     provider_log_dir: Path | None = None,
     search_evidence_fn: Callable[[str, int], list[dict[str, Any]]] | None = None,
-    force_finish_on_budget: bool = True,
     campaigns_dir: Path | None = None,
-    contract_version: str = "v4",
     get_record_fn: Callable[..., dict[str, Any]] | None = None,
     list_records_fn: Callable[..., dict[str, Any]] | None = None,
     execution_resolver: ExecutionResolver | None = None,
     policy_overrides: dict[str, dict[str, Any]] | None = None,
     target_environment_policy: dict[str, Any] | None = None,
     return_unvalidated_on_exhaustion: bool = False,
-    review_tail_turns: int = 8,
+    review_tail_turns: int = CAMPAIGN_BUDGET_DEFAULTS["review_tail_turns"],
+    run_config: dict[str, Any] | None = None,
+    same_brief_history: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Run the supervisor loop. ``conduct_research`` is injected (mocked in V3-A).
+    """Run one V5.1 campaign: research, draft, quality review, then finalize.
 
-    Full V5 (``contract_version='v5'``): ``max_supervisor_turns`` is the ordinary
-    investigation/drafting allowance; ``review_tail_turns`` is a protected tail for
-    draft -> quality review -> finalize (and bounded revision). Research is never
-    started inside the tail. Finalization takes ``candidate_id``/``revision`` only.
+    ``planner_brief`` is the exact upstream brief. Its canonical hash, host snapshot and
+    requirement inventory are the frozen context shared by the supervisor, every research
+    handoff, the quality gate, finalization and offline verification.
 
-    Pass either a legacy string ``objective`` or a validated V4/V5 ``charter``
-    (condensed Issue #1 planner brief). Do not pass both conflicting contracts;
-    when ``charter`` is set it is authoritative and ``objective`` defaults to
-    ``search_goal``.
+    ``max_supervisor_turns`` is the ordinary investigation and drafting allowance.
+    ``review_tail_turns`` is a protected tail reserved for draft, quality review and
+    finalization; research never starts inside the tail. Each model response may make one
+    phase-changing call, and out-of-phase calls are rejected at dispatch.
 
-    ``campaigns_dir`` enables host cross-run citation/probe checks on finish.
-    In V5 modes (``contract_version='v5a'`` or ``'v5'``), trusted storage
-    (``campaigns_dir`` or an explicit ``execution_resolver`` in tests) is required
-    so provenance validation fails closed.
-
-    Provider turn logs go under ``provider_log_dir`` as ``supervisor_TTTT.json``.
-    When omitted and ``checkpoint_path`` is set, defaults to
-    ``checkpoint_path.parent / "provider"``.
+    Trusted storage (``campaigns_dir``, or an explicit ``execution_resolver`` in tests) is
+    required so provenance verification fails closed. Checkpoint resume is refused because
+    draft and review state is not restorable; use a fresh campaign_id and checkpoint path.
+    Provider turn logs go under ``provider_log_dir`` (default ``checkpoint_path.parent /
+    "provider"``).
     """
-    norm_version = normalize_contract_version(contract_version)
-    v5_mode = is_v5_contract(norm_version)
-    if v5_mode and campaigns_dir is None and execution_resolver is None:
+    if campaigns_dir is None and execution_resolver is None:
         raise ValueError(
-            "V5 supervisor requires campaigns_dir (or an explicit execution_resolver "
-            "in tests) for fail-closed provenance verification"
+            "supervisor requires campaigns_dir (or an explicit execution_resolver in tests) "
+            "for fail-closed provenance verification"
         )
-    validated_charter: dict[str, Any] | None = None
-    charter_sha256: str | None = None
-    requirement_inventory: list[dict[str, Any]] | None = None
-    if charter is not None:
-        validated_charter = validate_planner_brief(charter)
-        if objective is None:
-            objective = str(validated_charter["search_goal"])
-        if norm_version == "v5":
-            charter_sha256 = canonical_charter_sha256(validated_charter)
-            requirement_inventory = build_requirement_inventory(
-                validated_charter, policy_overrides=policy_overrides
-            )
-    elif objective is None:
-        raise ValueError("run_supervisor requires objective or charter")
-    objective = str(objective)
-
+    if checkpoint_path is not None and Path(checkpoint_path).exists():
+        raise ValueError(
+            "checkpoint resume is not supported for the V5.1 supervisor; use a fresh "
+            "campaign_id and checkpoint path"
+        )
+    brief = validate_planner_brief(planner_brief)
+    brief_sha256 = canonical_brief_sha256(brief)
+    if same_brief_history is not None and same_brief_history.get("brief_sha256") != brief_sha256:
+        raise ValueError("same_brief_history was built for a different planner brief hash")
+    history_text = format_same_brief_history(same_brief_history)
+    requirement_inventory = build_requirement_inventory(brief, policy_overrides=policy_overrides)
+    objective = mission_statement(brief)
     state = SupervisorState(
         campaign_id=campaign_id,
-        objective=objective,
+        planner_brief=brief,
+        brief_sha256=brief_sha256,
         attempts_max=max_research_runs,
-        charter=validated_charter,
-        contract_version=norm_version,
     )
-    gate: QualityGate | None = None
-    if norm_version == "v5":
-        gate = QualityGate(
-            ordinary_turns=max_supervisor_turns,
-            tail_turns=review_tail_turns,
-            attempts_max=max_research_runs,
-        )
-    if norm_version == "v5" and checkpoint_path and Path(checkpoint_path).is_file():
-        # Full-V5 candidate, review and phase state is not restorable from a
-        # checkpoint yet; refuse rather than allow a silent bypass of the gate.
-        raise ValueError(
-            "full-V5 checkpoint resume is not supported (draft/review state is not "
-            "restorable); use a fresh campaign_id"
-        )
-    if checkpoint_path and Path(checkpoint_path).is_file():
-        prior = json.loads(Path(checkpoint_path).read_text())
-        prior_id = str(prior.get("campaign_id") or "")
-        if prior_id and prior_id != campaign_id:
-            raise ValueError(
-                f"checkpoint campaign_id {prior_id!r} does not match {campaign_id!r}"
-            )
-        prior_version = normalize_contract_version(prior.get("contract_version") or "v4")
-        if prior_version != norm_version:
-            raise ValueError(
-                f"checkpoint contract_version {prior_version!r} does not match {norm_version!r}"
-            )
-        prior_charter_sha = prior.get("charter_sha256")
-        if charter_sha256 and prior_charter_sha and prior_charter_sha != charter_sha256:
-            raise ValueError("checkpoint charter_sha256 does not match the supplied charter")
-        prior_charter = prior.get("charter")
-        prior_mode = prior.get("mode") or ("planner" if prior_charter else "legacy")
-        if validated_charter is not None:
-            if prior_mode == "legacy" and prior.get("objective") and not prior_charter:
-                raise ValueError(
-                    "checkpoint is a legacy string-objective campaign; cannot resume "
-                    "with a planner charter"
-                )
-            if prior_charter is not None and prior_charter != validated_charter:
-                raise ValueError("checkpoint charter does not match the supplied charter")
-        elif prior_charter is not None:
-            raise ValueError(
-                "checkpoint has a planner charter; resume with the same charter"
-            )
-        state.candidate_direction = prior.get("candidate_direction")
-        state.supporting_refs = list(prior.get("supporting_refs") or [])
-        state.open_gaps = list(prior.get("open_gaps") or [])
-        state.next_focus = prior.get("next_focus")
-        state.assessment = prior.get("assessment") or state.assessment
-        state.attempts_used = int(prior.get("attempts_used") or 0)
-        state.briefs = list(prior.get("briefs") or [])
-        state.run_envelopes = list(prior.get("run_envelopes") or [])
-        if prior_charter is not None and validated_charter is None:
-            # Should be unreachable due to raise above; keep charter authoritative.
-            state.charter = prior_charter
-            state.mode = "planner"
-
+    gate = QualityGate(
+        ordinary_turns=max_supervisor_turns,
+        tail_turns=review_tail_turns,
+        attempts_max=max_research_runs,
+    )
     if provider_log_dir is None and checkpoint_path is not None:
         provider_log_dir = Path(checkpoint_path).parent / "provider"
     elif provider_log_dir is not None:
@@ -884,51 +735,27 @@ def run_supervisor(
 
     opening: dict[str, Any] = {
         "campaign_id": campaign_id,
+        "planner_brief": brief,
+        "planner_brief_sha256": brief_sha256,
+        "requirement_inventory": requirement_inventory,
+        "same_brief_history": history_text,
         "progress": state.snapshot_for_model(),
         "instruction": (
-            "Coordinate evidence collection toward a constructible task seed. "
-            "Use conduct_research for gaps; search_campaign_evidence only when "
-            "passage context helps; finish_campaign when READY or "
-            "runs_remaining is 0."
+            "Treat planner_brief and requirement_inventory as the frozen governing "
+            "specification for this campaign. Use conduct_research for essential "
+            "uncertainties; use search_campaign_evidence, list_research_records, and "
+            "get_research_record to inspect authorized sources and execution records. "
+            "When ready, or when investigation is complete, call draft_campaign with "
+            "the consolidated 18-field V5 author-ready seed. The host then requires a "
+            "quality review of that exact revision before finish_campaign(candidate_id, "
+            "revision) can finalize it. Investigation and drafting share an ordinary "
+            f"allowance of {max_supervisor_turns} turns; a protected tail of "
+            f"{review_tail_turns} turns is reserved for review and finalization."
         ),
     }
-    if validated_charter is not None:
-        opening["planner_charter"] = validated_charter
-        opening["mode"] = "planner"
-        if norm_version == "v5" and requirement_inventory is not None:
-            opening["charter_sha256"] = charter_sha256
-            opening["requirement_inventory"] = requirement_inventory
-            opening["instruction"] = (
-                "Treat planner_charter and requirement_inventory as the frozen governing "
-                "specification for this campaign. Use conduct_research for essential "
-                "uncertainties; use search_campaign_evidence, list_research_records, and "
-                "get_research_record to inspect authorized sources and execution records. "
-                "When ready, or when investigation is complete, call draft_campaign with "
-                "the consolidated 18-field V5 author-ready seed. The host then requires a "
-                "quality review of that exact revision before finish_campaign(candidate_id, "
-                "revision) can finalize it. Investigation and drafting share an ordinary "
-                f"allowance of {max_supervisor_turns} turns; a protected tail of "
-                f"{review_tail_turns} turns is reserved for review and finalization."
-            )
-        else:
-            opening["instruction"] = (
-                "Treat planner_charter as the fixed governing specification for this "
-                "campaign. Preserve mandatory mechanisms and constraints. Use "
-                "conduct_research for focused investigations; search_campaign_evidence "
-                "when passage context helps; finish_campaign when READY or the attempt "
-                "budget is exhausted."
-            )
-    else:
-        opening["objective"] = objective
-        opening["mode"] = "legacy"
-
-    system_prompt = SUPERVISOR_SYSTEM_V5 if norm_version == "v5" else SUPERVISOR_SYSTEM
     messages: list[dict[str, Any]] = [
-        {"role": "system", "content": system_prompt},
-        {
-            "role": "user",
-            "content": json.dumps(opening, ensure_ascii=False),
-        },
+        {"role": "system", "content": SUPERVISOR_SYSTEM_V5},
+        {"role": "user", "content": json.dumps(opening, ensure_ascii=False)},
     ]
     usage = {"turns": 0, "prompt_tokens": 0, "completion_tokens": 0}
     finished: dict[str, Any] | None = None
@@ -937,15 +764,7 @@ def run_supervisor(
     # errors so a later empty call never replaces the last real draft's errors.
     last_finish_notice: list[str] = []
     last_finish_payload: dict[str, Any] | None = None
-    repair_grants_used = 0
-    pending_budget_finish = False
-    forced_finalize_notified = False
-    full_v5 = norm_version == "v5"
-    total_turn_limit = max_supervisor_turns + (
-        review_tail_turns
-        if full_v5
-        else (FORCED_FINALIZE_TURNS if force_finish_on_budget else 0)
-    )
+    total_turn_limit = max_supervisor_turns + review_tail_turns
 
     def persist() -> None:
         if checkpoint_path is None:
@@ -953,10 +772,7 @@ def run_supervisor(
         path = Path(checkpoint_path)
         path.parent.mkdir(parents=True, exist_ok=True)
         payload = state.to_dict()
-        if charter_sha256:
-            payload["charter_sha256"] = charter_sha256
-        if gate is not None:
-            payload["quality_gate"] = gate.to_dict()
+        payload["quality_gate"] = gate.to_dict()
         path.write_text(json.dumps(payload, ensure_ascii=False, indent=2))
 
     def search_campaign_evidence(query: str, top_k: int = 5) -> dict[str, Any]:
@@ -1042,9 +858,6 @@ def run_supervisor(
     def accept_finish(args: dict[str, Any]) -> dict[str, Any]:
         errors = validate_finish_payload(
             args,
-            mode=state.mode,
-            charter=state.charter,
-            contract_version=norm_version,
             requirement_inventory=requirement_inventory,
             policy_overrides=policy_overrides,
         )
@@ -1056,9 +869,7 @@ def run_supervisor(
             if env.get("run_id")
         }
         verified_sources: list[dict[str, Any]] = []
-        has_sources_to_verify = bool(args.get("evidence")) or (
-            norm_version != "v5" and bool(args.get("materials"))
-        )
+        has_sources_to_verify = bool(args.get("evidence"))
         if has_sources_to_verify:
             if campaigns_dir is not None:
                 verified_sources, cite_errors = verify_cross_run_sources_with_metadata(
@@ -1066,12 +877,11 @@ def run_supervisor(
                     campaign_id=campaign_id,
                     campaigns_dir=Path(campaigns_dir),
                     authorized_run_ids=authorized,
-                    verify_v4_materials=(norm_version != "v5"),
-                    enforce_quote_length=not v5_mode,
+                    enforce_quote_length=False,
                 )
                 if cite_errors:
                     return {"ok": False, "errors": cite_errors}
-            elif v5_mode:
+            else:
                 return {
                     "ok": False,
                     "errors": [
@@ -1080,7 +890,7 @@ def run_supervisor(
                     ],
                 }
         verified_probes: list[dict[str, Any]] = []
-        if v5_mode and args.get("local_probes"):
+        if args.get("local_probes"):
             verified_probes, probe_errors = verify_cross_run_probes(
                 args,
                 campaign_id=campaign_id,
@@ -1096,57 +906,68 @@ def run_supervisor(
             "campaign_id": campaign_id,
             "objective": objective,
             "attempts_used": state.attempts_used,
-            "mode": state.mode,
         }
-        if v5_mode:
-            finished["contract_version"] = output_contract_version(norm_version)
-            finished["verified_probes"] = verified_probes
-        if norm_version == "v5":
-            finished["verified_sources"] = verified_sources
-            if charter_sha256:
-                finished["charter_sha256"] = charter_sha256
-            if requirement_inventory is not None:
-                finished["requirement_inventory"] = requirement_inventory
-            if campaigns_dir is not None:
-                cat = CampaignCatalog(Path(campaigns_dir))
-                try:
-                    research_env = cat.describe_campaign_environments(
-                        campaign_id, authorized
-                    )
-                finally:
-                    cat.close()
-            else:
-                research_env = {
-                    "runs": {},
-                    "distinct_images": [],
-                    "heterogeneous_environments": False,
-                }
-            finished["research_environment"] = research_env
-            finished["target_environment"] = {
-                "preflight_status": "not_performed",
-                "policy": target_environment_policy,
-                "note": "Target preflight is not performed prior to V5D.",
+        finished["contract_version"] = output_contract_version(CANONICAL_CONTRACT_VERSION)
+        finished["verified_probes"] = verified_probes
+        finished["verified_sources"] = verified_sources
+        finished["planner_brief"] = copy.deepcopy(brief)
+        finished["planner_brief_sha256"] = brief_sha256
+        finished["same_brief_history"] = {
+            "brief_sha256": brief_sha256,
+            "prior_campaign_ids": [
+                str(entry.get("campaign_id"))
+                for entry in (same_brief_history or {}).get("prior_campaigns") or []
+            ],
+            "rejected": list((same_brief_history or {}).get("rejected") or []),
+        }
+        finished["run_config"] = {
+            "max_research_runs": max_research_runs,
+            "max_supervisor_turns": max_supervisor_turns,
+            "review_tail_turns": review_tail_turns,
+            **dict(run_config or {}),
+        }
+        finished["requirement_inventory"] = requirement_inventory
+        if campaigns_dir is not None:
+            cat = CampaignCatalog(Path(campaigns_dir))
+            try:
+                research_env = cat.describe_campaign_environments(
+                    campaign_id, authorized
+                )
+            finally:
+                cat.close()
+        else:
+            research_env = {
+                "runs": {},
+                "distinct_images": [],
+                "heterogeneous_environments": False,
             }
-        if state.charter is not None:
-            finished["charter"] = state.charter
+        finished["research_environment"] = research_env
+        finished["target_environment"] = {
+            "preflight_status": "not_performed",
+            "target_image": str(brief["environment_contract"]["base_image"]),
+            "policy": target_environment_policy,
+            "note": (
+                "The target task environment is not preflighted. Per-run research sandbox "
+                "identity, matches_target and observed declared tools are recorded under "
+                "research_environment.runs."
+            ),
+        }
         state.finished = finished
         state.assessment = str(args.get("status") or "ready")
         persist()
         return {"ok": True, "result": finished}
 
     def run_tool(name: str, args: dict[str, Any]) -> dict[str, Any]:
-        nonlocal pending_budget_finish
         if name == "search_campaign_evidence":
             query = str(args.get("query") or "")
             top_k = int(args.get("top_k") or 5)
             return {"ok": True, **search_campaign_evidence(query, top_k)}
-        if name == "get_research_record" and v5_mode:
+        if name == "get_research_record":
             return lookup_research_record(args)
-        if name == "list_research_records" and v5_mode:
+        if name == "list_research_records":
             return list_records(args)
         if name == "conduct_research":
             if state.attempts_used >= state.attempts_max:
-                pending_budget_finish = True
                 return {
                     "ok": False,
                     "error": "research attempt budget exhausted; call finish_campaign",
@@ -1161,6 +982,8 @@ def run_supervisor(
             if callable(set_ctx):
                 set_ctx(
                     {
+                        "planner_brief_sha256": brief_sha256,
+                        "same_brief_history_text": history_text,
                         "attempts_used": state.attempts_used,
                         "attempts_max": state.attempts_max,
                         "prior_envelopes": list(state.run_envelopes),
@@ -1171,14 +994,9 @@ def run_supervisor(
             envelope = conduct_research(brief)
             state.update_from_envelope(envelope)
             handoff = state.with_budget(envelope)
-            if v5_mode:
-                # Turns left before forced finalization; research attempts and turns
-                # are separate budgets.
-                handoff["supervisor_turns_remaining"] = max(
-                    0, max_supervisor_turns - usage["turns"]
-                )
-            if state.attempts_used >= state.attempts_max:
-                pending_budget_finish = True
+            # Turns left before forced finalization; research attempts and turns are
+            # separate budgets.
+            handoff["supervisor_turns_remaining"] = max(0, max_supervisor_turns - usage["turns"])
             persist()
             return {"ok": True, **handoff}
         if name == "finish_campaign":
@@ -1287,7 +1105,7 @@ def run_supervisor(
             gate.read_only_calls += 1
             if not isinstance(args, dict):
                 return (
-                    _malformed_supervisor_tool_args(name, mode=state.mode, contract_version="v5"),
+                    _malformed_supervisor_tool_args(name),
                     False,
                     None,
                 )
@@ -1307,19 +1125,19 @@ def run_supervisor(
             if turn_truncated or not args:
                 # Keep the last real draft's validation errors; report the notice separately.
                 code = OUTPUT_TRUNCATED if turn_truncated else EMPTY_FINISH_PAYLOAD
-                problem = _finish_payload_problem(code, mode=state.mode, contract_version="v5")
+                problem = _finish_payload_problem(code)
                 last_finish_notice = [str(e) for e in problem.get("errors") or []]
                 return problem, False, None
             if not isinstance(args, dict):
                 malformed = _malformed_supervisor_tool_args(
-                    "finish_campaign", mode=state.mode, contract_version="v5"
+                    "finish_campaign"
                 )
                 return (
                     malformed,
                     False,
                     None,
                 )
-            errs = structural_errors(args, mode=state.mode, contract_version="v5")
+            errs = structural_errors(args)
             if errs:
                 gate.last_errors = list(errs)
                 last_finish_errors = list(errs)
@@ -1338,13 +1156,11 @@ def run_supervisor(
                 )
             precheck = validate_finish_payload(
                 args,
-                mode=state.mode,
-                charter=state.charter,
-                contract_version="v5",
+                planner_brief=state.planner_brief,
                 requirement_inventory=requirement_inventory,
                 policy_overrides=policy_overrides,
             )
-            ack = gate.record_draft(args, charter_sha256=charter_sha256, precheck=precheck)
+            ack = gate.record_draft(args, brief_sha256=brief_sha256, precheck=precheck)
             last_finish_payload = copy.deepcopy(args)
             last_finish_errors = list(precheck)
             persist()
@@ -1462,7 +1278,7 @@ def run_supervisor(
             allowed = gate.allowed_tools(turn=turn, attempts_remaining=attempts_remaining)
             turn_tools = [
                 tool
-                for tool in supervisor_tools(mode=state.mode, contract_version="v5")
+                for tool in supervisor_tools()
                 if tool["function"]["name"] in allowed
             ]
             create_kwargs: dict[str, Any] = {
@@ -1537,256 +1353,7 @@ def run_supervisor(
                 break
 
     try:
-        if full_v5:
-            _run_full_v5_loop()
-        while (
-            not full_v5
-            and finished is None
-            and usage["turns"] < total_turn_limit + repair_grants_used
-        ):
-            usage["turns"] += 1
-            in_forced_finalize = usage["turns"] > max_supervisor_turns
-            is_final_turn = usage["turns"] >= total_turn_limit + repair_grants_used
-            if in_forced_finalize and not forced_finalize_notified:
-                forced_msg = (
-                    "Supervisor turn budget is exhausted. You may use "
-                    "get_research_record to verify an existing source or execution "
-                    "quote, then call finish_campaign with the best-supported "
-                    "handoff you can defend. Do not run new research or invent facts."
-                    if v5_mode and not is_final_turn
-                    else "Supervisor turn budget is exhausted. Only finish_campaign "
-                    "is available. Call finish_campaign now with the "
-                    "best-supported handoff you can defend from completed "
-                    "investigations. Do not invent facts."
-                )
-                messages.append({"role": "user", "content": forced_msg})
-                forced_finalize_notified = True
-                pending_budget_finish = False
-            elif pending_budget_finish and force_finish_on_budget:
-                lookup_note = (
-                    "search_campaign_evidence, get_research_record, or "
-                    "list_research_records to inspect existing campaign records"
-                    if v5_mode
-                    else "search_campaign_evidence to review existing campaign evidence"
-                )
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": (
-                            "Research attempt budget is exhausted; conduct_research is "
-                            f"no longer available. You may use {lookup_note}, or call "
-                            "finish_campaign with the best-supported handoff you can "
-                            "defend from completed investigations. Use status ready if "
-                            "the last handoff established readiness under the charter; "
-                            "otherwise use incomplete_budget or blocked with concrete "
-                            "open_gaps. Do not invent facts."
-                        ),
-                    }
-                )
-                pending_budget_finish = False
-            turn_tools = supervisor_tools(mode=state.mode, contract_version=norm_version)
-            forced_allowed = (
-                {"finish_campaign", "get_research_record"}
-                if v5_mode and not is_final_turn
-                else {"finish_campaign"}
-            )
-            if in_forced_finalize:
-                turn_tools = [
-                    tool
-                    for tool in turn_tools
-                    if tool["function"]["name"] in forced_allowed
-                ]
-            elif force_finish_on_budget and state.attempts_used >= state.attempts_max:
-                turn_tools = [
-                    tool
-                    for tool in turn_tools
-                    if tool["function"]["name"] != "conduct_research"
-                ]
-            create_kwargs: dict[str, Any] = {
-                "model": model,
-                "messages": messages,
-                "tools": turn_tools,
-                "timeout": MODEL_TIMEOUT_SECONDS,
-            }
-            if v5_mode:
-                create_kwargs["max_tokens"] = SUPERVISOR_MAX_OUTPUT_TOKENS
-            if provider_log_dir is not None:
-                create_kwargs.update(
-                    {
-                        "provider_log_dir": provider_log_dir,
-                        "provider_log_prefix": "supervisor",
-                        "provider_log_turn": usage["turns"],
-                        "provider_log_kind": "agent_turn",
-                    }
-                )
-            # Prefer provider-side serial tool calls when supported.
-            try:
-                response = chat_completions_create(
-                    client, **create_kwargs, parallel_tool_calls=False
-                )
-            except TypeError:
-                # Drop parallel_tool_calls only; keep provider log kwargs.
-                create_kwargs.pop("parallel_tool_calls", None)
-                response = chat_completions_create(client, **create_kwargs)
-            if response.usage:
-                usage["prompt_tokens"] += response.usage.prompt_tokens or 0
-                usage["completion_tokens"] += response.usage.completion_tokens or 0
-            message = response.choices[0].message
-            # finish_reason=length means the completion hit the output ceiling, so any
-            # tool arguments in this turn may be cut off.
-            turn_truncated = getattr(response.choices[0], "finish_reason", None) == "length"
-            messages.append(message.model_dump(exclude_none=True))
-            if not message.tool_calls:
-                messages.append(
-                    {
-                        "role": "user",
-                        "content": "Continue with a tool call; finish with finish_campaign.",
-                    }
-                )
-                continue
-            # Host guard: at most one conduct_research per model turn; finish only
-            # after a subsequent turn has seen the handoff.
-            research_started = False
-            finish_repair_requested = False
-            for call in message.tool_calls or []:
-                name = call.function.name
-                try:
-                    args = json.loads(call.function.arguments)
-                except json.JSONDecodeError:
-                    args = None
-                if name == "conduct_research" and research_started:
-                    output = {
-                        "ok": False,
-                        "error": (
-                            "only one conduct_research per supervisor turn; "
-                            "wait for the prior handoff before another investigation"
-                        ),
-                    }
-                elif name == "finish_campaign" and research_started:
-                    output = {
-                        "ok": False,
-                        "error": (
-                            "cannot finish_campaign in the same turn as conduct_research; "
-                            "review the handoff on a subsequent turn before finalizing"
-                        ),
-                    }
-                elif in_forced_finalize and name not in forced_allowed:
-                    allowed_str = ", ".join(sorted(forced_allowed))
-                    output = {
-                        "ok": False,
-                        "error": (
-                            "supervisor turn budget is exhausted; "
-                            f"available tools: {allowed_str}"
-                        ),
-                    }
-                elif (
-                    force_finish_on_budget
-                    and state.attempts_used >= state.attempts_max
-                    and name == "conduct_research"
-                ):
-                    avail = (
-                        "search_campaign_evidence, get_research_record, "
-                        "list_research_records, finish_campaign"
-                        if v5_mode
-                        else "search_campaign_evidence, finish_campaign"
-                    )
-                    output = {
-                        "ok": False,
-                        "error": (
-                            "research attempt budget is exhausted; "
-                            f"available tools: {avail}"
-                        ),
-                    }
-                elif v5_mode and name == "finish_campaign" and (
-                    turn_truncated or (isinstance(args, dict) and not args)
-                ):
-                    code = OUTPUT_TRUNCATED if turn_truncated else EMPTY_FINISH_PAYLOAD
-                    output = _finish_payload_problem(
-                        code, mode=state.mode, contract_version=norm_version
-                    )
-                    if in_forced_finalize:
-                        finish_repair_requested = True
-                elif isinstance(args, dict):
-                    if name == "conduct_research":
-                        research_started = True
-                    output = run_tool(name, args)
-                else:
-                    output = _malformed_supervisor_tool_args(
-                        name, mode=state.mode, contract_version=norm_version
-                    )
-                if name == "finish_campaign" and output.get("ok") is False:
-                    error_code = output.get("error_code")
-                    if error_code in (EMPTY_FINISH_PAYLOAD, OUTPUT_TRUNCATED):
-                        # Keep the last real draft and its validation errors intact.
-                        last_finish_notice = [str(e) for e in output.get("errors") or []]
-                    else:
-                        if isinstance(args, dict) and args:
-                            last_finish_payload = dict(args)
-                        errs = output.get("errors")
-                        if isinstance(errs, list) and errs:
-                            last_finish_errors = [str(e) for e in errs]
-                        elif output.get("error"):
-                            last_finish_errors = [str(output["error"])]
-                    if v5_mode:
-                        if in_forced_finalize:
-                            lookup_part = (
-                                " and get_research_record"
-                                if not is_final_turn
-                                else ""
-                            )
-                            correction = (
-                                f"Repair the listed errors using existing records{lookup_part} "
-                                "and call finish_campaign again. Do not attempt new research or "
-                                "Bash execution. Preserve valid content, evidence, and probes; "
-                                "submit incomplete_budget or blocked if essential gaps cannot "
-                                "be resolved."
-                            )
-                        elif force_finish_on_budget and state.attempts_used >= state.attempts_max:
-                            correction = (
-                                "Repair the listed errors using existing records and permitted "
-                                "lookup tools (search_campaign_evidence, get_research_record, "
-                                "list_research_records), then call finish_campaign again. Do not "
-                                "attempt new research. Preserve valid content, evidence, and "
-                                "probes; submit incomplete_budget or blocked if essential gaps "
-                                "remain."
-                            )
-                        else:
-                            correction = (
-                                "Repair the listed errors and call finish_campaign again. Reuse "
-                                "valid findings, probes, and existing records. Run "
-                                "conduct_research only if essential information is missing and "
-                                "budget remains; preserve frozen requirements and do not invent "
-                                "evidence."
-                            )
-                    else:
-                        correction = (
-                            "Correct the listed errors and call finish_campaign again. "
-                            "Preserve valid content and existing evidence. Do not invent "
-                            "citations or mark unsupported requirements as supported."
-                        )
-                        if in_forced_finalize:
-                            correction += " No other tools are available."
-                    if error_code == OUTPUT_TRUNCATED:
-                        correction = (
-                            "Your finish_campaign call was cut off at the output token limit. "
-                            + correction
-                        )
-                    elif error_code == EMPTY_FINISH_PAYLOAD:
-                        correction = "Your finish_campaign arguments were empty. " + correction
-                    output["correction"] = correction
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": call.id,
-                        "content": json.dumps(output, ensure_ascii=False),
-                    }
-                )
-            # Bounded repair: an empty or truncated finish during forced finalization
-            # earns at most MAX_EMPTY_FINISH_REPAIR_TURNS extra turns in total.
-            if finish_repair_requested and repair_grants_used < MAX_EMPTY_FINISH_REPAIR_TURNS:
-                repair_grants_used += 1
-            if finished is not None:
-                break
+        _run_full_v5_loop()
     finally:
         persist()
 
@@ -1814,8 +1381,7 @@ def run_supervisor(
         unvalidated.update(
             {
                 "campaign_id": campaign_id,
-                "mode": state.mode,
-                "contract_version": output_contract_version(norm_version),
+                "contract_version": output_contract_version(CANONICAL_CONTRACT_VERSION),
                 "attempts_used": state.attempts_used,
                 "validated": False,
                 "output_contract_incomplete": True,
@@ -1826,10 +1392,8 @@ def run_supervisor(
                 "failed_checks": failed_checks,
             }
         )
-        if validated_charter is not None:
-            unvalidated["charter"] = validated_charter
-        if charter_sha256 is not None:
-            unvalidated["charter_sha256"] = charter_sha256
+        unvalidated["planner_brief"] = copy.deepcopy(brief)
+        unvalidated["planner_brief_sha256"] = brief_sha256
         state.finished = unvalidated
         persist()
         return {

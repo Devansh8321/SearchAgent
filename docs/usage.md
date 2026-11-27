@@ -83,96 +83,55 @@ curl -s "http://127.0.0.1:8080/search?q=pytorch&format=json" | head -c 200
 
 ---
 
-## 3. Running Full-V5 Supervised Campaigns (Recommended)
+## 3. Running V5.1 Supervised Campaigns (Recommended)
 
-The installed CLI (`search-agent`) exposes `run` and `verify`. Supervised campaigns are run via `scripts/smoke_v5_supervisor.py` or the Python API (`run_supervisor`).
-
-### VPP Charter Example
+The CLI exposes two commands. `campaign` runs one supervised campaign from the exact upstream planner brief; `verify` re-checks saved output offline. The brief is validated before any provider call. A condensed charter is rejected with a migration message.
 
 ```bash
-.venv/bin/python scripts/smoke_v5_supervisor.py \
-  --contract-version v5 \
-  --charter eval/briefs/v4-vpp-divergence.json \
+.venv/bin/search-agent campaign \
+  --planner-brief eval/hq/vpp-training/input/planner-brief.json \
   --campaign-id vpp-docs-example \
+  --out runs/smoke-v5/vpp-docs-example \
+  --campaigns-dir runs/smoke-v5/campaigns \
   --model "gpt-4.1-mini" \
-  --max-runs 3 --max-turns 24 --review-tail-turns 8 --research-turns 30
+  --sandbox --sandbox-image python:3.12-bookworm
 ```
 
-### Risk-Scorer Charter Example (with Secondary Provider)
-
-```bash
-.venv/bin/python scripts/smoke_v5_supervisor.py \
-  --contract-version v5 \
-  --charter eval/briefs/v5-risk-scorer.json \
-  --campaign-id risk-scorer-docs-example \
-  --use-secondary --model "<your-secondary-model>" \
-  --max-runs 3 --max-turns 24 --review-tail-turns 8 --research-turns 30
-```
-
-### `smoke_v5_supervisor.py` Flags & Budget Semantics
-
-| Flag | Default | Scope | Description |
-| --- | --- | --- | --- |
-| `--charter` | `eval/briefs/v4-vpp-divergence.json` | Campaign | Path to frozen Planner charter JSON. |
-| `--campaign-id` | `<ver>-<charter>-smoke-1` | Campaign | Unique campaign ID. **Always use a fresh ID** to avoid colliding with prior outputs or catalog rows. |
-| `--contract-version` | `v5` | Campaign | `v4`, `v5a`, or `v5` (full V5 with quality gate). |
-| `--model` | `$SEARCH_AGENT_MODEL` or `glm-5.3` | Campaign | Chat-completions model with tool calling. |
-| `--use-secondary` | `False` | Campaign | Use `SECONDARY_API_KEY` / `SECONDARY_BASE_URL` instead of `OPENAI_*`. |
-| `--max-runs` | `3` | Campaign | **Maximum** researcher investigations (not a mandatory target). |
-| `--max-turns` | `24` | Supervisor | In full V5: ordinary investigation/drafting turns. In V4/V5A: total supervisor turns. |
-| `--review-tail-turns` | `8` | Supervisor (full V5) | Protected tail turns reserved for draft, quality review, revision, and finalize. Research never starts in the tail. **Total full-V5 turns = `max-turns` + `review-tail-turns` (32 by default).** |
-| `--research-turns` | `30` | Per investigation | Max turns inside each researcher run (also configured in the script with `max_searches=10`, `max_reads=15`, `evidence_retrieval="lexical"`, `auto_embedder=False`). |
-
-> **Full-V5 checkpoint resume:** Full-V5 campaigns write a checkpoint JSON for inspection, but resuming a full-V5 campaign from a checkpoint is explicitly unsupported and rejected.
-
----
-
-## 4. Standalone Researcher CLI (`search-agent run`)
-
-For single-question evidence-backed research without a supervisor:
-
-```bash
-# General evidence-backed research
-.venv/bin/search-agent run "Find the exact PyTorch nn.Module.train() recursion behavior" \
-  --out runs/pytorch-train-check \
-  --model "gpt-4.1-mini" \
-  --max-searches 8 --max-reads 12
-
-# V5 evidence collection with Docker sandbox
-.venv/bin/search-agent run "Verify CPU PyTorch 2.x deterministic matmul behavior" \
-  --out runs/pytorch-det-probe \
-  --purpose evidence_collection \
-  --contract-version v5 \
-  --sandbox \
-  --model "gpt-4.1-mini"
-
-# Legacy standalone seed generation (not full V5 supervised)
-.venv/bin/search-agent run "Find a reproducible bug in pallets/click" \
-  --out runs/legacy-click-seed \
-  --purpose task_seed \
-  --model "gpt-4.1-mini"
-```
-
-### `search-agent run` Flags
+The campaign result is written to `OUT/<campaign-id>.json`. Equivalent runs can use the smoke wrapper `scripts/smoke_v5_supervisor.py`, which passes the same budget defaults.
 
 | Flag | Default | Description |
 | --- | --- | --- |
-| `task` | *(required)* | Research question / task string. |
-| `--out` | *(required)* | New output directory (refused if a result already exists). |
-| `--model` | `$SEARCH_AGENT_MODEL` | Chat-completions model. |
-| `--purpose` | `None` (general research) | `task_seed` (legacy `schemas/seed.json`) or `evidence_collection` (findings-only worker). |
-| `--answer-schema` | *(none)* | Custom JSON Schema file for the `answer` field. |
-| `--block` | *(none, repeatable)* | URL substring to exclude from search/fetch. |
-| `--max-searches` | `10` | Max search tool calls. |
-| `--max-reads` | `15` | Max `web_fetch` / read calls. |
-| `--sandbox` | `False` | Attach a disposable Docker sandbox. |
-| `--sandbox-image` | `$SANDBOX_IMAGE` | Override Docker image. |
-| `--campaign` | *(none)* | Campaign ID for historical `search_evidence`. |
-| `--campaigns-dir` | `./campaigns` | Campaign catalog SQLite directory. |
-| `--evidence-retrieval` | `$SEARCH_AGENT_EVIDENCE_RETRIEVAL` or `hybrid` | `lexical`, `semantic`, or `hybrid`. |
-| `--contract-version` | `v4` | `v4`, `v5a`, or `v5`. |
+| `--planner-brief` | required | Exact upstream planner brief JSON. Exit code `2` with field paths if rejected. |
+| `--campaign-id` | required | Fresh ID per campaign. Campaign IDs are the record namespace. |
+| `--out` | required | Output directory: checkpoint, `runs/`, campaign JSON. Must be new per campaign. |
+| `--campaigns-dir` | `OUT/campaigns` | Trusted catalog. Share one directory across repeated campaigns of the same brief to enable same-brief history. |
+| `--model` | `$SEARCH_AGENT_MODEL` | Chat-completions model with tool calling. |
+| `--max-runs` | `3` | Research runs (maximum, not a target). Recorded in `run_config`. |
+| `--max-turns` | `24` | Ordinary supervisor turns (investigation and drafting). |
+| `--review-tail-turns` | `8` | Protected tail for draft, quality review and finalization. Research never starts in the tail. |
+| `--research-turns` | `30` | Turns per research run. |
+| `--max-searches` / `--max-reads` | `10` / `15` | Per research run. |
+| `--evidence-retrieval` | `lexical` | `lexical`, `semantic` or `hybrid`. |
+| `--sandbox` | off | Give each research run a Docker sandbox. |
+| `--sandbox-image` | `python:3.12-bookworm` | Host-selected research image. The model cannot set it. |
+| `--require-target-image` | off | Fail before any provider call unless `--sandbox-image` is the brief's `environment_contract.base_image` and that image is present locally. Requires `--sandbox`. |
 
----
+The effective budgets are stored under `run_config` in the campaign JSON.
+
+## 4. Same-Brief History and Target Image
+
+**Same-brief history.** Repeated campaigns of one exact brief (same canonical brief SHA-256) can share a `--campaigns-dir`. Every campaign that writes an output leaves a compact summary in the catalog, labelled by status:
+
+- `ready`: validated, finalized as `ready`, and offline-verified. Its selected primary materials (`research_role: primary`) and their contributions (intended use, linked artifacts) are recorded with canonical source identities. Only these establish prior selections.
+- `incomplete` or `failed`: kept as nonready leads. Their researcher directions and observations may guide exploration, but they establish no selection.
+
+Each summary keeps researcher directions with the disposition the earlier researcher recorded. A reason is shown only when one was recorded. Each direction is also marked against the accepted seed (`primary`, `non_primary_in_seed`, `not_in_final_seed`, `unknown`, or `no_accepted_seed`). Absence from the seed is never read as a rejection. Historical entries carry no run, source, or execution IDs.
+
+Each recorded campaign also gets a Section 13.4 diversity label (`distinct`, `reused`, `ambiguous`, `insufficient_alternatives_established`, or `not_evaluated`). It is evaluation metadata only and never gates readiness. The label is printed on the campaign's final line as `diversity=`.
+
+History is never evidence: each campaign re-establishes its own claims and never cites prior IDs. A recorded entry is ignored if its saved output or its stored summary has changed since recording. The first campaign runs with no history. Campaigns for other briefs are never imported.
+
+**Target image.** The brief's `environment_contract.base_image` is the target reference. A research sandbox has `matches_target: true` only when `--sandbox-image` equals that reference and Docker resolves a local image ID. This is recorded per run under `research_environment.runs`, together with the image ID and the declared tools observed in the container (`observed_tools`). The target-like CPU and memory limits are not applied: the deployment caps (2 CPU, 4 GiB) stand. Without access to the target image, the research sandbox is never silently substituted and no compatibility is claimed.
 
 ## 5. Python API Integration
 
@@ -190,7 +149,7 @@ from search_agent import (
 client = OpenAI()
 campaigns_dir = Path("runs/my-v5/campaigns")
 runs_dir = Path("runs/my-v5/runs")
-charter = {...}  # validated against schemas/planner_brief.json
+planner_brief = {...}  # the exact upstream brief; validated against schemas/planner_brief.json
 
 conduct = make_conduct_research(
     campaign_id="my-campaign-1",
@@ -198,21 +157,20 @@ conduct = make_conduct_research(
     runs_dir=runs_dir,
     model="gpt-4.1-mini",
     client=client,
-    planner_charter=charter,
+    planner_brief=planner_brief,
     use_sandbox=True,
-    contract_version="v5",
 )
 out = run_supervisor(
-    charter=charter,
+    planner_brief=planner_brief,
     campaign_id="my-campaign-1",
     model="gpt-4.1-mini",
     client=client,
-    conduct_research_fn=conduct,
-    search_campaign_evidence_fn=make_search_campaign_evidence_fn("my-campaign-1", campaigns_dir, mode="lexical"),
-    get_research_record_fn=make_get_research_record_fn("my-campaign-1", campaigns_dir),
-    list_research_records_fn=make_list_research_records_fn("my-campaign-1", campaigns_dir),
-    contract_version="v5",
-    max_attempts=3,
+    conduct_research=conduct,
+    search_evidence_fn=make_search_campaign_evidence_fn(campaign_id="my-campaign-1", campaigns_dir=campaigns_dir, mode="lexical"),
+    get_record_fn=make_get_research_record_fn(campaign_id="my-campaign-1", campaigns_dir=campaigns_dir),
+    list_records_fn=make_list_research_records_fn(campaign_id="my-campaign-1", campaigns_dir=campaigns_dir),
+    campaigns_dir=campaigns_dir,
+    max_research_runs=3,
     max_supervisor_turns=24,
     review_tail_turns=8,
 )
@@ -282,7 +240,7 @@ Re-verify a full-V5 supervisor campaign output (requires the preserved `campaign
   --campaigns-dir runs/smoke-v5/campaigns
 ```
 
-- **Exit code `0`**: all source quotes, probe quotes, SHA-256 hashes, charter hash, and `quality_review_binding` match the saved records.
+- **Exit code `0`**: all source quotes, probe quotes, SHA-256 hashes, planner brief hash, and `quality_review_binding` match the saved records.
 - **Non-zero exit code**: prints each structural, provenance, or binding mismatch.
 - **Reminder:** Offline verification proves **provenance and integrity**, not that the task design is scientifically sound or leak-free.
 

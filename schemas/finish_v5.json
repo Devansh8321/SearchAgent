@@ -99,6 +99,11 @@
             "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$"
           },
           "description": {"type": "string", "minLength": 1},
+          "research_role": {
+            "type": "string",
+            "enum": ["primary", "background", "constructed"],
+            "description": "Optional. primary = a researched source/case that informs a concrete construction choice (must link verified evidence or a probe); background = shared reference material; constructed = author-built fixture or synthetic design."
+          },
           "origin": {
             "type": "string",
             "enum": [
@@ -236,17 +241,19 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
-        "cpu_cores",
-        "memory_mib",
+        "cpu_limit",
+        "memory_mib_limit",
         "basis",
         "rationale",
         "evidence_indices",
         "probe_indices"
       ],
-      "description": "Proposed target task container resources (distinct from observed research sandbox limits).",
+      "description": "Proposed target task container resources (distinct from observed research sandbox limits). cpu_limit and memory_mib_limit are execution ceilings and must fit the frozen planner environment_contract limits. cpu_request and memory_mib_request, when present, are scheduling reservations (not execution caps) and must not exceed the matching limit.",
       "properties": {
-        "cpu_cores": {"type": "number", "exclusiveMinimum": 0},
-        "memory_mib": {"type": "integer", "minimum": 64},
+        "cpu_limit": {"type": "number", "exclusiveMinimum": 0},
+        "memory_mib_limit": {"type": "integer", "minimum": 64},
+        "cpu_request": {"type": "number", "exclusiveMinimum": 0},
+        "memory_mib_request": {"type": "integer", "minimum": 1},
         "basis": {
           "type": "string",
           "enum": ["estimate", "observed_probe", "charter_constraint", "mixed"]

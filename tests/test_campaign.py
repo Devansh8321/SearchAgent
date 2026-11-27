@@ -9,10 +9,8 @@ import pytest
 
 from search_agent import CampaignCatalog, research
 from search_agent.agent import check_evidence
-from search_agent.run_meta import load_run_manifest
 from search_agent.sources import SourceError, SourceStore
-from tests.test_agent import PAGE, URL, ScriptedModel, run, submit
-
+from tests.test_agent import PAGE, URL, ScriptedModel, submit
 
 NCCL_PAGE = (
     "NCCL collective watchdog timeout\n"
@@ -293,7 +291,7 @@ def test_search_evidence_cross_run_and_scope(tmp_path: Path):
         assert hit["results"][0]["captured_at"]
         assert hit["results"][0]["original_run_id"] == "run-a"
         return "submit", {
-            "answer": {"domain": "distributed_systems", "problem": "NCCL watchdog hang"},
+            "answer": "NCCL watchdog hang",
             "evidence": [{"claim": "watchdog", "source_id": source_id, "quote": quote}],
         }
 
@@ -308,7 +306,6 @@ def test_search_evidence_cross_run_and_scope(tmp_path: Path):
                 after_evidence,
             ]
         ),
-        purpose="task_seed",
         campaign_id="nccl",
         campaigns_dir=campaigns,
         auto_embedder=False,
@@ -353,7 +350,6 @@ def test_search_evidence_cross_run_and_scope(tmp_path: Path):
                     expect_empty,
                 ]
             ),
-            purpose="task_seed",
             campaign_id="other",
             campaigns_dir=campaigns,
             max_turns=2,

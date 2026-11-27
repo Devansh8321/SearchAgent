@@ -47,27 +47,27 @@ Start local SearXNG (required for `source="web"`):
 cd searxng && cp .env.example .env && docker compose up -d && cd ..
 ```
 
-## Quickest Runnable Full-V5 Example
+## Quickest Runnable V5.1 Example
 
-Run a supervised V5 campaign against the frozen VPP charter (requires `.env` credentials, Docker, and SearXNG):
+Run one supervised campaign from the exact upstream planner brief (requires `.env` credentials and SearXNG; add `--sandbox` for Docker):
 
 ```bash
-.venv/bin/python scripts/smoke_v5_supervisor.py \
-  --contract-version v5 \
-  --charter eval/briefs/v4-vpp-divergence.json \
+.venv/bin/search-agent campaign \
+  --planner-brief eval/hq/vpp-training/input/planner-brief.json \
   --campaign-id vpp-docs-example \
-  --model "gpt-4.1-mini" \
-  --max-runs 3 --max-turns 24 --review-tail-turns 8 --research-turns 30
+  --out runs/smoke-v5/vpp-docs-example \
+  --campaigns-dir runs/smoke-v5/campaigns \
+  --model "gpt-4.1-mini"
 ```
 
 Verify the resulting campaign output offline:
 
 ```bash
-.venv/bin/search-agent verify runs/smoke-v5/results/vpp-docs-example.json \
+.venv/bin/search-agent verify runs/smoke-v5/vpp-docs-example/vpp-docs-example.json \
   --campaigns-dir runs/smoke-v5/campaigns
 ```
 
-For standalone single-run research (`search-agent run`), secondary provider configuration (`--use-secondary`), risk-scorer examples, and full flag tables, see [docs/usage.md](docs/usage.md).
+Flags, budgets, same-brief history and the target-image checks are in [docs/usage.md](docs/usage.md). The generic one-shot research command (`search-agent run`) and the condensed charter were retired in V5.1.
 
 ## Contract Versions
 

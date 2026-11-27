@@ -61,7 +61,35 @@
           "items": {"type": "string", "maxLength": 200}
         },
         "established": {"type": "string", "maxLength": 800},
-        "limitations": {"type": "string", "maxLength": 800}
+        "limitations": {"type": "string", "maxLength": 800},
+        "directions": {
+          "type": "array",
+          "maxItems": 8,
+          "description": "Optional. Research directions this run examined, each with a disposition from this run's own view. Omit the array when there is nothing to report. Set reason only when a rejection or limitation was actually observed; otherwise omit it. Do not mark a direction rejected merely because it was not used. source_ids and execution_ids must be ones registered in this run.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["direction", "disposition"],
+            "properties": {
+              "direction": {"type": "string", "minLength": 1, "maxLength": 200},
+              "disposition": {
+                "type": "string",
+                "enum": ["investigated", "selected", "rejected", "unresolved", "unknown"]
+              },
+              "reason": {"type": "string", "maxLength": 400},
+              "source_ids": {
+                "type": "array",
+                "maxItems": 8,
+                "items": {"type": "string", "minLength": 1}
+              },
+              "execution_ids": {
+                "type": "array",
+                "maxItems": 8,
+                "items": {"type": "string", "minLength": 1}
+              }
+            }
+          }
+        }
       }
     }
   }

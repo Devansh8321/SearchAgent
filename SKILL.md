@@ -42,16 +42,16 @@ than a few runs.
 ## Run
 
 ```bash
-.venv/bin/search-agent run "<task>" \
-    --out runs/<new-name> --model <model> \
-    [--purpose {task_seed,evidence_collection}] [--contract-version {v4,v5a,v5}] \
-    [--answer-schema <schema.json>] [--sandbox] \
-    [--block <text>]... [--max-searches 10] [--max-reads 15]
-.venv/bin/search-agent verify runs/<new-name>
-# Or verify a supervised campaign output JSON:
-.venv/bin/search-agent verify runs/smoke-v5/results/<campaign-id>.json \
-    --campaigns-dir runs/smoke-v5/campaigns
+.venv/bin/search-agent campaign \
+    --planner-brief <exact-upstream-planner-brief.json> \
+    --campaign-id <fresh-id> --out runs/<new-name> --model <model> \
+    [--campaigns-dir runs/<shared-catalog>] [--sandbox] [--sandbox-image <image>] \
+    [--require-target-image] [--max-runs 3]
+.venv/bin/search-agent verify runs/<new-name>/<fresh-id>.json \
+    --campaigns-dir runs/<shared-catalog>
 ```
+
+The one-shot `search-agent run` command was retired in V5.1; `campaign` takes the full frozen planner brief. Sections below on answer schemas and task text describe the retired one-shot workflow and need rewriting before reuse.
 
 - `--out` must be a new directory for every run. A directory that holds a
   result is refused.

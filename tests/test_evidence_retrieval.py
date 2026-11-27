@@ -17,7 +17,6 @@ from tests.test_agent import ScriptedModel
 from tests.test_campaign import NCCL_PAGE, _attach_text_run, _seed_run_a
 from tests.test_embeddings import FakeEmbedder
 
-
 WATCHDOG_TEXT = NCCL_PAGE
 PARAPHRASE_QUERY = "distributed training hang when one GPU rank dies during allreduce"
 EXACT_ID_QUERY = "ProcessGroupNCCL watchdog fired after 600000 ms"
@@ -258,7 +257,7 @@ def test_search_evidence_tool_citation_with_semantic_mode(tmp_path: Path):
         assert hit["ok"] and hit["results"]
         source_id = hit["results"][0]["source_id"]
         return "submit", {
-            "answer": {"domain": "distributed_systems", "problem": "NCCL watchdog hang"},
+            "answer": "NCCL watchdog hang",
             "evidence": [{"claim": "watchdog", "source_id": source_id, "quote": quote}],
         }
 
@@ -272,7 +271,6 @@ def test_search_evidence_tool_citation_with_semantic_mode(tmp_path: Path):
                 after_evidence,
             ]
         ),
-        purpose="task_seed",
         campaign_id="nccl",
         campaigns_dir=campaigns,
         evidence_retrieval="semantic",

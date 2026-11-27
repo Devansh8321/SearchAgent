@@ -5,6 +5,16 @@ only point at text this process actually fetched.
 
 GitHub issues and Stack Overflow questions are searched and read through their
 official APIs: the HTML pages load comments lazily or refuse non-browser clients.
+
+Host fetch controls enforced here (V5.1):
+- Only http(s) URLs; URLs matching a run's `blocked` substrings are refused.
+- Every resolved address must be globally routable (`ipaddress.is_global`); private,
+  loopback and link-local targets are refused before the request.
+- Proxy or access-control interstitial pages are rejected as sources.
+- Fetched bytes are stored with their SHA-256 before any citation can refer to them.
+
+Known limits: the address check and the request resolve the host separately, so a DNS
+rebinding race is not fully closed. Redirect targets are checked as they are followed.
 """
 
 from __future__ import annotations

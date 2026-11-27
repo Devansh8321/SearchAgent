@@ -11,10 +11,10 @@ from search_agent import ResearchError, build_run_outcome, research
 from search_agent.agent import (
     EVIDENCE_SYSTEM,
     SANDBOX_SYSTEM,
-    SEED_SYSTEM,
     _malformed_tool_args_reply,
     _tools,
 )
+from tests.brief_fixtures import load_brief
 from tests.test_agent import PAGE, URL, ScriptedModel, run, submit
 
 
@@ -40,6 +40,7 @@ def findings_submit(quote=None, findings=None, investigation_summary=None):
         if findings is not None:
             return "submit", {
                 "findings": findings,
+                "local_probes": [],
                 "investigation_summary": summary,
             }
         fetched = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
@@ -56,6 +57,7 @@ def findings_submit(quote=None, findings=None, investigation_summary=None):
                     ),
                 }
             ],
+            "local_probes": [],
             "investigation_summary": summary,
         }
 
@@ -69,16 +71,18 @@ def run_evidence(tmp_path: Path, steps, **kwargs):
         model="fake",
         client=ScriptedModel(steps),
         purpose="evidence_collection",
+        planner_brief=load_brief(),
         search=lambda query, source: [{"title": "WAL", "url": URL, "snippet": "format"}],
         fetch=lambda url, blocked: (url, PAGE),
         **kwargs,
     )
 
 
-def test_v2_task_seed_prompt_unchanged():
-    assert "MISSION: You are the evidence-gathering research stage" in SEED_SYSTEM
+def test_evidence_system_is_the_only_collection_prompt():
+    from search_agent import agent as agent_module
+
     assert "technical research subagent" in EVIDENCE_SYSTEM
-    assert SEED_SYSTEM != EVIDENCE_SYSTEM
+    assert not hasattr(agent_module, "SEED_SYSTEM")
 
 
 def test_evidence_system_requires_contiguous_verbatim_quotes():
@@ -110,7 +114,7 @@ def test_sandbox_tool_descriptions_ground_paths_and_citations():
     assert "bash" in tools and "read_sandbox_file" in tools
     assert "read_file" not in tools
     bash = tools["bash"]["description"]
-    assert "Check exit_code" in bash
+    assert "execution_id" in bash and "output_quote" in bash
     assert "read_sandbox_file" in bash
     reader = tools["read_sandbox_file"]["description"]
     assert "does not read web pages, URLs, or registered" in reader
@@ -177,6 +181,7 @@ def test_submit_reports_valid_indices_for_mixed_findings(tmp_path: Path):
                     "quote": "this quote is definitely not on the page at all forever",
                 },
             ],
+            "local_probes": [],
             "investigation_summary": default_summary(),
         }
 
@@ -194,6 +199,7 @@ def test_submit_reports_valid_indices_for_mixed_findings(tmp_path: Path):
                     ),
                 }
             ],
+            "local_probes": [],
             "investigation_summary": default_summary(),
         }
 
@@ -206,7 +212,7 @@ def test_submit_reports_valid_indices_for_mixed_findings(tmp_path: Path):
     assert refused["valid_indices"] == [0]
     assert refused["errors"][0]["index"] == 1
     assert refused["errors"][0]["code"] == "quote_not_verbatim"
-    assert "Retain findings 0" in refused["recovery"]
+    assert "Retain valid findings and local_probes" in refused["recovery"]
     assert len(result["findings"]) == 1
 
 

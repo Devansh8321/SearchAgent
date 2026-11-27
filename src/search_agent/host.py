@@ -1,7 +1,8 @@
-"""V3-C / V4 host orchestration: real conduct_research + catalog search callbacks."""
+"""V5.1 host orchestration: real conduct_research + catalog search callbacks."""
 
 from __future__ import annotations
 
+import copy
 import logging
 from collections.abc import Callable
 from contextlib import ExitStack
@@ -13,8 +14,9 @@ from .campaign import CampaignCatalog
 from .embeddings import Embedder
 from .evidence_retrieval import EvidenceRetrievalMode, resolve_evidence_retrieval
 from .outcome import build_run_outcome
+from .planner import canonical_brief_sha256, validate_planner_brief
 from .probes import ExecutionError
-from .run_meta import new_run_id, normalize_contract_version
+from .run_meta import CANONICAL_CONTRACT_VERSION, new_run_id
 from .sandbox import DEFAULT_IMAGE, Sandbox
 from .sources import SourceError
 
@@ -37,6 +39,7 @@ def format_campaign_context(
     prior_envelopes: list[dict[str, Any]] | None = None,
     source_inventory_text: str | None = None,
     library_attached: bool = True,
+    same_brief_history_text: str | None = None,
 ) -> str:
     """Build the host-owned campaign context block (excludes charter and new brief)."""
     prior_envelopes = list(prior_envelopes or [])
@@ -118,6 +121,10 @@ def format_campaign_context(
     if len(text) > HISTORY_BLOCK_CHARS:
         omitted = len(text) - HISTORY_BLOCK_CHARS
         text = text[:HISTORY_BLOCK_CHARS] + f"\n… truncated ({omitted} chars omitted)"
+    # The same-brief block has its own bound (format_same_brief_history). It is appended after
+    # the campaign budget so a long run summary cannot truncate the cross-campaign guidance.
+    if same_brief_history_text:
+        text = text + "\n" + same_brief_history_text.rstrip()
     return text
 
 
@@ -138,8 +145,7 @@ def make_conduct_research(
     research_kwargs: dict[str, Any] | None = None,
     use_sandbox: bool = False,
     sandbox_image: str = DEFAULT_IMAGE,
-    planner_charter: dict[str, Any] | None = None,
-    contract_version: str = "v4",
+    planner_brief: dict[str, Any],
 ) -> ConductResearch:
     """Build an awaited conduct_research callback for ``run_supervisor``.
 
@@ -150,19 +156,24 @@ def make_conduct_research(
     ``<run_out>/workspace`` (bash + read_sandbox_file), torn down when that run ends.
 
     Call ``conduct.set_kickoff_context(...)`` before each invocation so attempt
-    counters and prior envelopes come from supervisor state (authoritative).
+    counters and prior envelopes come from supervisor state (authoritative). The context
+    may carry ``planner_brief_sha256``; a mismatch with the frozen brief fails the run.
     """
     campaigns_dir = Path(campaigns_dir)
     runs_dir = Path(runs_dir)
-    norm_version = normalize_contract_version(contract_version)
+    frozen_brief = validate_planner_brief(planner_brief)
+    frozen_sha256 = canonical_brief_sha256(frozen_brief)
+    target_env = frozen_brief["environment_contract"]
+    target_image = str(target_env["base_image"])
+    declared_tools = sorted(str(name) for name in (target_env.get("base_tools") or {}))
     kwargs = dict(research_kwargs or {})
     if "sandbox" in kwargs:
         raise ValueError(
             "pass use_sandbox=True to make_conduct_research; do not put sandbox in research_kwargs"
         )
-    if "planner_charter" in kwargs or "campaign_context" in kwargs:
+    if "planner_brief" in kwargs or "campaign_context" in kwargs:
         raise ValueError(
-            "planner_charter/campaign_context are host-owned; use planner_charter= and "
+            "planner_brief/campaign_context are host-owned; use planner_brief= and "
             "set_kickoff_context, not research_kwargs"
         )
     research_attempt = 0
@@ -174,6 +185,8 @@ def make_conduct_research(
 
     def conduct(brief: str) -> dict[str, Any]:
         nonlocal research_attempt
+        if kickoff.get("planner_brief_sha256", frozen_sha256) != frozen_sha256:
+            raise ValueError("supervisor brief hash does not match the frozen research brief")
         research_attempt += 1
         # Prefer supervisor-provided attempt index for resume-safe provider logs.
         attempt_idx = int(kickoff.get("attempts_used") or research_attempt - 1) + 1
@@ -186,24 +199,24 @@ def make_conduct_research(
         attempts_used = int(kickoff.get("attempts_used") or 0)
         attempts_max = int(kickoff.get("attempts_max") or 0) or 1
         campaign_context_arg = None
-        if planner_charter is not None:
-            inventory_text = kickoff.get("source_inventory_text")
-            if inventory_text is None:
-                try:
-                    inv = catalog.list_indexed_source_inventory(
-                        campaign_id, max_rows=20
-                    )
-                    inventory_text = inv.get("text") or ""
-                except Exception as exc:
-                    _log.warning("source inventory failed for %s: %s", campaign_id, exc)
-                    inventory_text = None
-            campaign_context_arg = format_campaign_context(
-                attempts_used=attempts_used,
-                attempts_max=attempts_max,
-                prior_envelopes=list(kickoff.get("prior_envelopes") or []),
-                source_inventory_text=inventory_text,
-                library_attached=bool(kickoff.get("library_attached", True)),
-            )
+        inventory_text = kickoff.get("source_inventory_text")
+        if inventory_text is None:
+            try:
+                inv = catalog.list_indexed_source_inventory(
+                    campaign_id, max_rows=20
+                )
+                inventory_text = inv.get("text") or ""
+            except Exception as exc:
+                _log.warning("source inventory failed for %s: %s", campaign_id, exc)
+                inventory_text = None
+        campaign_context_arg = format_campaign_context(
+            attempts_used=attempts_used,
+            attempts_max=attempts_max,
+            prior_envelopes=list(kickoff.get("prior_envelopes") or []),
+            source_inventory_text=inventory_text,
+            library_attached=bool(kickoff.get("library_attached", True)),
+            same_brief_history_text=kickoff.get("same_brief_history_text"),
+        )
         try:
             try:
                 with ExitStack() as stack:
@@ -212,6 +225,10 @@ def make_conduct_research(
                         sandbox = stack.enter_context(
                             Sandbox(out_dir / "workspace", sandbox_image)
                         )
+                        # Host-owned facts only: the brief's target reference, whether this
+                        # research container is that image, and which declared tools exist.
+                        sandbox.annotate_target(target_image)
+                        sandbox.probe_tools(declared_tools)
                     result = research(
                         brief,
                         out_dir=out_dir,
@@ -222,9 +239,9 @@ def make_conduct_research(
                         campaigns_dir=campaigns_dir,
                         run_id=run_id,
                         sandbox=sandbox,
-                        planner_charter=planner_charter,
+                        planner_brief=copy.deepcopy(frozen_brief),
                         campaign_context=campaign_context_arg,
-                        contract_version=norm_version,
+                        contract_version=CANONICAL_CONTRACT_VERSION,
                         **kwargs,
                         provider_log_prefix=provider_log_prefix,
                     )

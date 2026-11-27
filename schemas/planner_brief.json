@@ -1,33 +1,241 @@
 {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "search-agent/schemas/planner_brief.json",
+  "title": "Upstream planner brief (V5.1 input contract)",
+  "description": "Exact upstream planner brief consumed unchanged by the Search Agent. Unknown fields are rejected: there is no extension policy yet. Semantic checks that JSON Schema cannot express live in search_agent.planner.",
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "domain",
-    "task_family",
-    "search_goal",
-    "required_mechanisms",
+    "scope",
+    "professional_goal",
+    "uncovered_requirements",
     "research_questions",
-    "requested_materials",
-    "constraints"
+    "evidence_requirements",
+    "resource_proposal",
+    "task_blueprint",
+    "resource_estimate_status",
+    "environment_contract",
+    "skill_selection"
   ],
   "properties": {
-    "domain": {"type": "string", "minLength": 1},
-    "task_family": {"type": "string", "minLength": 1},
-    "search_goal": {"type": "string", "minLength": 1},
-    "required_mechanisms": {
+    "scope": {"$ref": "#/$defs/nonEmptyString"},
+    "professional_goal": {"$ref": "#/$defs/nonEmptyString"},
+    "uncovered_requirements": {
       "type": "array",
-      "items": {"type": "string", "minLength": 1}
+      "description": "Must be empty. A nonempty array is an unsupported upstream variant and is rejected by planner.validate_planner_brief."
     },
-    "research_questions": {
-      "type": "array",
-      "items": {"type": "string", "minLength": 1}
+    "research_questions": {"$ref": "#/$defs/stringArray"},
+    "evidence_requirements": {"$ref": "#/$defs/stringArray"},
+    "resource_proposal": {"$ref": "#/$defs/resourceProposal"},
+    "task_blueprint": {"$ref": "#/$defs/taskBlueprint"},
+    "resource_estimate_status": {"$ref": "#/$defs/nonEmptyString"},
+    "environment_contract": {"$ref": "#/$defs/environmentContract"},
+    "skill_selection": {"$ref": "#/$defs/skillSelection"}
+  },
+  "$defs": {
+    "nonEmptyString": {"type": "string", "minLength": 1},
+    "stringArray": {"type": "array", "items": {"type": "string", "minLength": 1}},
+    "sha256Hex": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "resourceProposal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["cpu_limit", "memory_mib_limit", "rationale", "evidence"],
+      "properties": {
+        "cpu_limit": {"type": "number", "exclusiveMinimum": 0},
+        "memory_mib_limit": {"type": "integer", "minimum": 1},
+        "rationale": {"$ref": "#/$defs/nonEmptyString"},
+        "evidence": {"$ref": "#/$defs/stringArray"}
+      }
     },
-    "requested_materials": {
-      "type": "array",
-      "items": {"type": "string", "minLength": 1}
+    "taskBlueprint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "professional_goal",
+        "initial_state",
+        "difficulty_crux",
+        "dependent_work",
+        "deliverables",
+        "acceptance_evidence",
+        "material_kind",
+        "material_rationale",
+        "private_answer_materials"
+      ],
+      "properties": {
+        "professional_goal": {"$ref": "#/$defs/nonEmptyString"},
+        "initial_state": {"$ref": "#/$defs/nonEmptyString"},
+        "difficulty_crux": {"$ref": "#/$defs/nonEmptyString"},
+        "dependent_work": {"$ref": "#/$defs/stringArray"},
+        "deliverables": {"$ref": "#/$defs/stringArray"},
+        "acceptance_evidence": {"$ref": "#/$defs/stringArray"},
+        "material_kind": {
+          "type": "string",
+          "enum": ["real_material", "faithful_reduction", "synthetic", "hybrid"]
+        },
+        "material_rationale": {"$ref": "#/$defs/nonEmptyString"},
+        "private_answer_materials": {"$ref": "#/$defs/stringArray"}
+      }
     },
-    "constraints": {
-      "type": "object"
+    "environmentContract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "base_image",
+        "resource_profile",
+        "resource_policy_version",
+        "cpu_request",
+        "memory_mib_request",
+        "cpu_limit",
+        "memory_mib_limit",
+        "gpu",
+        "resource_semantics",
+        "workspace_file_bytes",
+        "workspace_total_bytes",
+        "workspace_layout",
+        "base_tools",
+        "dependency_support",
+        "authoring_installs_are_not_runtime_dependencies"
+      ],
+      "properties": {
+        "base_image": {"$ref": "#/$defs/nonEmptyString"},
+        "resource_profile": {"$ref": "#/$defs/nonEmptyString"},
+        "resource_policy_version": {"$ref": "#/$defs/nonEmptyString"},
+        "cpu_request": {"type": "number", "exclusiveMinimum": 0},
+        "memory_mib_request": {"type": "integer", "minimum": 1},
+        "cpu_limit": {"type": "number", "exclusiveMinimum": 0},
+        "memory_mib_limit": {"type": "integer", "minimum": 1},
+        "gpu": {"type": "boolean"},
+        "resource_semantics": {"$ref": "#/$defs/nonEmptyString"},
+        "workspace_file_bytes": {"type": "integer", "minimum": 1},
+        "workspace_total_bytes": {"type": "integer", "minimum": 1},
+        "workspace_layout": {"$ref": "#/$defs/nonEmptyString"},
+        "base_tools": {
+          "type": "object",
+          "additionalProperties": {"type": ["string", "null"]}
+        },
+        "dependency_support": {"$ref": "#/$defs/stringArray"},
+        "authoring_installs_are_not_runtime_dependencies": {"type": "boolean"}
+      }
+    },
+    "skill": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "title",
+        "completion_evidence",
+        "domain",
+        "subdomain",
+        "input_types",
+        "execution_mode",
+        "source_refs",
+        "source_urls",
+        "coverage_origin",
+        "benchmark_tasks",
+        "role"
+      ],
+      "properties": {
+        "id": {"$ref": "#/$defs/nonEmptyString"},
+        "title": {"$ref": "#/$defs/nonEmptyString"},
+        "completion_evidence": {"$ref": "#/$defs/nonEmptyString"},
+        "domain": {"$ref": "#/$defs/nonEmptyString"},
+        "subdomain": {"$ref": "#/$defs/nonEmptyString"},
+        "input_types": {"$ref": "#/$defs/stringArray"},
+        "execution_mode": {"$ref": "#/$defs/nonEmptyString"},
+        "source_refs": {"$ref": "#/$defs/stringArray"},
+        "source_urls": {"$ref": "#/$defs/stringArray"},
+        "coverage_origin": {"$ref": "#/$defs/nonEmptyString"},
+        "benchmark_tasks": {"$ref": "#/$defs/stringArray"},
+        "role": {"$ref": "#/$defs/nonEmptyString"}
+      }
+    },
+    "workflowRequirement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "description", "completion_evidence", "skill_ids"],
+      "properties": {
+        "id": {"$ref": "#/$defs/nonEmptyString"},
+        "description": {"$ref": "#/$defs/nonEmptyString"},
+        "completion_evidence": {"$ref": "#/$defs/nonEmptyString"},
+        "skill_ids": {"$ref": "#/$defs/stringArray"}
+      }
+    },
+    "synthesisContract": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "family_id",
+        "anchor_requirement_ids",
+        "variation",
+        "adaptation",
+        "requirement_coverage"
+      ],
+      "properties": {
+        "family_id": {"$ref": "#/$defs/nonEmptyString"},
+        "anchor_requirement_ids": {"$ref": "#/$defs/stringArray"},
+        "variation": {"type": "object"},
+        "adaptation": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["kind", "execution_boundary", "changes", "equivalence_claim"],
+          "properties": {
+            "kind": {"$ref": "#/$defs/nonEmptyString"},
+            "execution_boundary": {"$ref": "#/$defs/nonEmptyString"},
+            "changes": {"$ref": "#/$defs/nonEmptyString"},
+            "equivalence_claim": {"type": "boolean"}
+          }
+        },
+        "requirement_coverage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["target", "selected", "total"],
+          "properties": {
+            "target": {"type": "number", "minimum": 0, "maximum": 1},
+            "selected": {"type": "integer", "minimum": 0},
+            "total": {"type": "integer", "minimum": 0}
+          }
+        }
+      }
+    },
+    "skillSelection": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "catalog_profile",
+        "catalog_version",
+        "catalog_sha256",
+        "pool_version",
+        "pool_sha256",
+        "domain",
+        "primary_subdomain",
+        "selection_policy",
+        "seed",
+        "execution_modes",
+        "skills",
+        "workflow_requirements",
+        "synthesis_contract",
+        "planning_guidance"
+      ],
+      "properties": {
+        "catalog_profile": {"$ref": "#/$defs/nonEmptyString"},
+        "catalog_version": {"$ref": "#/$defs/nonEmptyString"},
+        "catalog_sha256": {"$ref": "#/$defs/sha256Hex"},
+        "pool_version": {"$ref": "#/$defs/nonEmptyString"},
+        "pool_sha256": {"$ref": "#/$defs/sha256Hex"},
+        "domain": {"$ref": "#/$defs/nonEmptyString"},
+        "primary_subdomain": {"$ref": "#/$defs/nonEmptyString"},
+        "selection_policy": {"$ref": "#/$defs/nonEmptyString"},
+        "seed": {"type": "integer"},
+        "execution_modes": {"$ref": "#/$defs/stringArray"},
+        "skills": {"type": "array", "items": {"$ref": "#/$defs/skill"}},
+        "workflow_requirements": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/workflowRequirement"}
+        },
+        "synthesis_contract": {"$ref": "#/$defs/synthesisContract"},
+        "planning_guidance": {"$ref": "#/$defs/nonEmptyString"}
+      }
     }
   }
 }

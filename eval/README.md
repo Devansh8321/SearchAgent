@@ -17,7 +17,7 @@ Focused V5 test suites:
 - `tests/test_v5a_probes.py` — V5A execution capture, exact probe quote validation, and offline probe verification.
 - `tests/test_v5bc_contract.py` — V5B/V5C 18-field schema, requirement coverage, provenance, and full-V5 protocol integration.
 - `tests/test_v5_quality_review.py` — `QualityGate` phase gating, one-transition-per-turn guard, draft persistence, review validation, protected tail budget, `quality_review_binding`, and offline tamper detection.
-- `tests/test_v4_finish.py`, `tests/test_v4_followups.py`, `tests/test_evidence_collection.py` — V4 and researcher regression coverage.
+- `tests/test_v4_followups.py`, `tests/test_evidence_collection.py` — researcher regression coverage. Finish and offline verification are covered by `tests/test_v5bc_contract.py` and `tests/test_v5_quality_review.py`.
 
 Docker-dependent sandbox tests (`-m docker`) require a running Docker daemon.
 
@@ -29,7 +29,7 @@ Frozen candidates and their recorded probe context live under [`fixtures/v5_qual
 
 ```mermaid
 flowchart LR
-    Fix[Frozen Candidate +<br/>Recorded Probe Context] --> Runner[scripts/run_v5_fixture_reviews.py<br/>production SUPERVISOR_QUALITY_REVIEW]
+    Fix[Frozen Candidate +<br/>Recorded Probe Context] --> Runner[tests/test_v5_quality_review.py<br/>production SUPERVISOR_QUALITY_REVIEW]
     Runner -->|LLM API call| Out[reviews/*.review.json<br/>decision, 6 assessments, gate_errors]
     Out --> Grade[Manual / Independent Grading<br/>against hidden *_expected_review.md<br/>& v5_seed_quality_rubric.md]
 ```
@@ -42,31 +42,9 @@ flowchart LR
 5. `essential_unknown_seed.json` — researchable essential unknown with unused budget (`essential_unknown_expected_review.md`).
 6. `unavailable_material_seed.json` — indispensable acquired binary unavailable while V5D is deferred (`unavailable_material_expected_review.md`).
 
-Rebuild derived fixtures deterministically (validates schemas and charters):
-
-```bash
-PYTHONPATH=src .venv/bin/python eval/fixtures/v5_quality/build_derived_fixtures.py
-```
-
 ---
 
-## 3. Offline Fixture Review Runner
-
-`scripts/run_v5_fixture_reviews.py` runs each fixture through the production `SUPERVISOR_SYSTEM_V5` + `SUPERVISOR_QUALITY_REVIEW` prompt and the real `submit_quality_review` tool schema, then checks the tool arguments with `QualityGate.validate_review`.
-
-> **Cost & network note:** Although "offline" relative to a live research campaign (no web search or Docker sandbox), this runner **calls the configured LLM API** and incurs token cost. It does **not** automatically score semantic quality; grading against the hidden `*_expected_review.md` files is manual/independent.
-
-```bash
-PYTHONPATH=src .venv/bin/python scripts/run_v5_fixture_reviews.py \
-  --use-secondary --model "<your-model>" --tag run2
-```
-
-- Positional args: optional list of fixture filenames (defaults to all six).
-- `--tag <label>`: writes `eval/fixtures/v5_quality/reviews/<stem>.<tag>.review.json` so repeat runs do not overwrite earlier outputs.
-
----
-
-## 4. Planner Briefs (Charters) & Live Smoke / Acceptance Evaluation
+## 3. Planner Briefs (Charters) & Live Smoke / Acceptance Evaluation
 
 ### Planner Briefs (`eval/briefs/`)
 
@@ -82,7 +60,7 @@ At campaign start, `planner.py` validates the charter, computes `charter_sha256`
 - [`briefs/v4-vpp-divergence.json`](briefs/v4-vpp-divergence.json) — faithful-reduction VPP train/eval stale-mode divergence task family.
 - [`briefs/v5-risk-scorer.json`](briefs/v5-risk-scorer.json) — stateful black-box risk-scorer calibration/monotonicity task family.
 
-*(The numbered markdown files `eval/briefs/01-*.md` through `10-*.md` are legacy free-text briefs for standalone `search-agent run --purpose task_seed`, not V4/V5 JSON charters.)*
+*(The numbered markdown files `eval/briefs/01-*.md` through `10-*.md` are legacy free-text briefs from the retired standalone `task_seed` path, not V5.1 planner briefs.)*
 
 Validate a custom charter before running a live campaign:
 
@@ -101,11 +79,11 @@ Grade both the reviewer's decisions and the final seed independently against its
 
 ---
 
-## 5. Historical / Legacy Evaluation Helpers
+## 4. Historical / Legacy Evaluation Helpers
 
 ### Frozen V3/V4 Briefs & Smoke Campaigns
 - Legacy briefs and rubric: [`briefs/`](briefs/), [`R19_seed_quality_rubric.md`](R19_seed_quality_rubric.md).
-- V3 supervisor smoke objectives: [`campaigns/v3_smoke/`](campaigns/v3_smoke/) (driver: `scripts/smoke_v3c_supervisor.py`).
+- V3 supervisor smoke objectives: [`campaigns/v3_smoke/`](campaigns/v3_smoke/) (driver script retired; use `scripts/smoke_v5_supervisor.py`).
 
 ### Semantic Probe (BGE-M3 Signal Inspection)
 `semantic_probe.py` runs live search over [`semantic_probe_cases.jsonl`](semantic_probe_cases.jsonl) (30 cases) and attaches lexical + `semantic_relevance` annotations without reordering or filtering hits.
@@ -126,10 +104,10 @@ SEARCH_AGENT_EMBEDDINGS=1 .venv/bin/python eval/evidence_retrieval_eval.py --rea
 
 ---
 
-## 6. Extension Points
+## 5. Extension Points
 
 - **New search provider:** Add to `src/search_agent/sources.py`, preserve discovery-only hit semantics (never citable without `web_fetch`), and add unit tests in `tests/test_sources.py`.
 - **New researcher tool:** Register in `src/search_agent/agent.py`, respect sandbox/provenance boundaries, and add tests in `tests/test_agent.py`.
 - **New supervisor tool:** Add to `supervisor_tools()` in `src/search_agent/supervisor.py` and explicitly classify it in `QualityGate.allowed_tools()` (`src/search_agent/quality_gate.py`) so phase gating and the one-transition-per-turn guard remain intact.
 - **New contract version / schema:** Add schema under `schemas/`, update `normalize_contract_version` / `finish_schema_for_mode` in `src/search_agent/finish.py`, and keep V4/V5A behavior unchanged.
-- **New Q2 fixture:** Add builder + hidden `*_expected_review.md` under `eval/fixtures/v5_quality/` and verify precheck with `build_derived_fixtures.py`.
+- **New Q2 fixture:** Add builder + hidden `*_expected_review.md` under `eval/fixtures/v5_quality/` and extend `tests/test_v5bc_contract.py` with the new case.

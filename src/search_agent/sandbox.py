@@ -6,12 +6,27 @@ Only the run's workspace directory is shared with the host.
 - In V5 (`run_captured()`), model-issued command output is captured with strict
   capture bounds (separate from model-visible preview truncation) and registered
   outside `/work` by the host execution store (see `probes.py`).
+
+Source-policy controls enforced here (V5.1):
+- Container: only the run workspace is mounted; `--cap-drop ALL`,
+  `--security-opt no-new-privileges`, memory/CPU/PID limits, and the host user's uid (not root).
+- `blocked` applies to model-issued shell commands only as a substring match on the
+  command text. It is not a network policy.
+
+Known limit (not closed in this milestone): the container keeps Docker's default
+network, so a shell command (curl, git, pip) can reach the network directly. Such
+traffic is not fetched through `sources.py`, is not a registered source, and cannot be
+cited as web evidence. Citations come only from host-fetched, stored sources and from
+captured execution outputs, and offline verification re-checks both. The bypass can
+still shape what the researcher believes, so treat shell-downloaded content as
+unsourced.
 """
 
 from __future__ import annotations
 
 import contextlib
 import os
+import re
 import subprocess
 import threading
 import time
@@ -221,6 +236,42 @@ def _inspect_image_id(image: str) -> str:
     return ""
 
 
+_TOOL_NAME_RE = re.compile(r"^[A-Za-z0-9_.+-]{1,64}$")
+SANDBOX_LIMIT_POLICY = "deployment_cap"  # limits are trusted constants, never model-set
+
+
+def inspect_image_id(image: str) -> str:
+    """Local Docker image ID for ``image``; '' when Docker is absent or the image is not present."""
+    return _inspect_image_id(image)
+
+
+def target_image_problems(
+    *, sandbox_enabled: bool, sandbox_image: str, target_image: str
+) -> list[str]:
+    """Fail-fast checks for ``--require-target-image``. Empty list means the target is usable.
+
+    The research sandbox never silently substitutes another image for the brief's target
+    ``base_image``. Without a sandbox no image identity is recorded at all.
+    """
+    problems: list[str] = []
+    if not sandbox_enabled:
+        problems.append(
+            "--require-target-image needs --sandbox; without a sandbox no target image "
+            "identity is recorded"
+        )
+    if sandbox_image != target_image:
+        problems.append(
+            f"--sandbox-image {sandbox_image!r} is not the brief's environment_contract.base_image "
+            f"{target_image!r}; pass the target reference or drop --require-target-image"
+        )
+    elif not inspect_image_id(target_image):
+        problems.append(
+            f"target image {target_image!r} is not present locally (docker image inspect failed); "
+            "no substitute image is used"
+        )
+    return problems
+
+
 class Sandbox:
     """Use as a context manager; the container is removed on exit."""
 
@@ -233,6 +284,11 @@ class Sandbox:
             "image_id": "",
             "container_id": "",
             "workdir": "/work",
+            "limit_policy": SANDBOX_LIMIT_POLICY,
+            "target_limits_applied": False,
+            "target_image": None,
+            "matches_target": False,
+            "observed_tools": {},
             "observed_limits": {
                 "cpus": SANDBOX_CPU_LIMIT,
                 "memory": SANDBOX_MEMORY_LIMIT,
@@ -264,6 +320,11 @@ class Sandbox:
             "image_id": _inspect_image_id(self.image),
             "container_id": self.container[:12],
             "workdir": "/work",
+            "limit_policy": SANDBOX_LIMIT_POLICY,
+            "target_limits_applied": False,
+            "target_image": None,
+            "matches_target": False,
+            "observed_tools": {},
             "observed_limits": {
                 "cpus": SANDBOX_CPU_LIMIT,
                 "memory": SANDBOX_MEMORY_LIMIT,
@@ -276,6 +337,41 @@ class Sandbox:
         subprocess.run(
             ["docker", "rm", "--force", self.container], capture_output=True, check=False
         )
+
+    def annotate_target(self, target_image: str) -> None:
+        """Record the brief's target image and whether this sandbox is that image.
+
+        ``matches_target`` requires the exact reference and a resolvable local image ID.
+        Target-like CPU/memory limits are never applied here; the deployment caps stand.
+        """
+        self.env_info["target_image"] = target_image
+        self.env_info["matches_target"] = bool(
+            target_image and self.image == target_image and self.env_info.get("image_id")
+        )
+
+    def probe_tools(self, names: list[str], timeout: int = 30) -> dict[str, str | None]:
+        """Observe which declared tools exist in the running research container.
+
+        This is an observed research-sandbox fact (path or None), not proof that the target
+        task image provides the tool. Results are stored under ``env_info["observed_tools"]``.
+        """
+        clean = [name for name in names if isinstance(name, str) and _TOOL_NAME_RE.match(name)]
+        observed: dict[str, str | None] = {name: None for name in clean}
+        if clean and self.container:
+            script = 'for t in "$@"; do command -v "$t" || echo ""; done'
+            try:
+                done = subprocess.run(
+                    ["docker", "exec", self.container, "sh", "-c", script, "probe", *clean],
+                    capture_output=True, text=True, timeout=timeout, check=False,
+                )  # fmt: skip
+                lines = done.stdout.splitlines() if done.returncode == 0 else []
+                for name, line in zip(clean, lines, strict=False):
+                    path = line.strip()
+                    observed[name] = path or None
+            except (OSError, subprocess.SubprocessError):
+                pass
+        self.env_info["observed_tools"] = dict(observed)
+        return observed
 
     def run(self, command: str, timeout: int = COMMAND_SECONDS) -> dict[str, Any]:
         """Run one bash command in /work (V4 / housekeeping interface)."""

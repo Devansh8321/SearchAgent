@@ -19,36 +19,66 @@ OUTCOMES = frozenset(
     }
 )
 
-CONTRACT_VERSIONS = frozenset({"v4", "v5a", "v5"})
-_CONTRACT_ALIASES = {
-    "v4": "v4",
-    "4.0": "v4",
-    "v5a": "v5a",
-    "5.0-alpha": "v5a",
-    "v5": "v5",
-    "5.0": "v5",
+CANONICAL_CONTRACT_VERSION = "v5.1"
+CONTRACT_VERSIONS = frozenset({CANONICAL_CONTRACT_VERSION})
+_CONTRACT_ALIASES = {"v5.1": "v5.1", "5.1": "v5.1"}
+# Generation contracts that are no longer accepted by production code. Their saved
+# records can only be read through an archived tag; they never satisfy the V5.1 gate.
+RETIRED_CONTRACT_VERSIONS = frozenset({"v4", "4.0", "v5a", "5.0-alpha", "v5", "5.0"})
+_OUTPUT_CONTRACT_VERSION = {"v5.1": "5.1"}
+
+
+# Canonical V5.1 campaign budgets (revised direction Section 12). The CLI and
+# run_supervisor defaults both come from here so the recorded config cannot drift.
+CAMPAIGN_BUDGET_DEFAULTS: dict[str, int] = {
+    "max_research_runs": 3,
+    "max_supervisor_turns": 24,
+    "review_tail_turns": 8,
+    "research_turns": 30,
+    "max_searches": 10,
+    "max_reads": 15,
 }
-_OUTPUT_CONTRACT_VERSION = {
-    "v4": "4.0",
-    "v5a": "5.0-alpha",
-    "v5": "5.0",
-}
+
+
+def campaign_run_config(**overrides: Any) -> dict[str, Any]:
+    """Actual campaign configuration, recorded in the saved campaign output.
+
+    Unknown keys are rejected so a typo cannot silently fall back to a default.
+    """
+    unknown = sorted(set(overrides) - set(CAMPAIGN_BUDGET_DEFAULTS) - {
+        "evidence_retrieval", "sandbox_enabled", "sandbox_image", "require_target_image",
+    })
+    if unknown:
+        raise ValueError(f"unknown campaign config keys: {', '.join(unknown)}")
+    config: dict[str, Any] = dict(CAMPAIGN_BUDGET_DEFAULTS)
+    config.update(overrides)
+    return config
 
 
 def normalize_contract_version(version: str | None) -> str:
-    """Normalize an explicit contract version selector to 'v4', 'v5a', or 'v5'."""
+    """Normalize the contract selector. Only ``v5.1`` (serialized ``5.1``) is accepted.
+
+    ``None`` selects the canonical contract. Retired generation versions raise with
+    migration guidance instead of falling through to an older code path.
+    """
     if version is None:
-        return "v4"
+        return CANONICAL_CONTRACT_VERSION
     key = str(version).strip().lower()
-    if key not in _CONTRACT_ALIASES:
+    if key in _CONTRACT_ALIASES:
+        return _CONTRACT_ALIASES[key]
+    if key in RETIRED_CONTRACT_VERSIONS:
         raise ValueError(
-            f"unknown contract_version {version!r}; expected one of {sorted(CONTRACT_VERSIONS)}"
+            f"contract_version {version!r} is retired; the only supported contract is "
+            f"{CANONICAL_CONTRACT_VERSION!r}, which requires the full upstream planner brief"
         )
-    return _CONTRACT_ALIASES[key]
+    raise ValueError(
+        f"unknown contract_version {version!r}; expected {CANONICAL_CONTRACT_VERSION!r}"
+    )
 
 
 def is_v5_contract(version: str | None) -> bool:
-    return normalize_contract_version(version) in {"v5a", "v5"}
+    """True for the V5.1 contract. Kept as the single predicate for callers."""
+    return normalize_contract_version(version) == CANONICAL_CONTRACT_VERSION
 
 
 def output_contract_version(version: str | None) -> str:

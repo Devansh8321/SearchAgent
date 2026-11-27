@@ -6,13 +6,11 @@ import io
 import json
 import subprocess
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
 from test_agent import ScriptedModel
-from test_planner_brief import SAMPLE_CHARTER, ScriptedSupervisor
-from test_v4_finish import _v4_finish
+from test_v5bc_contract import _review_args, _v5_payload
 
 from search_agent.agent import research, verify
 from search_agent.campaign import CampaignCatalog
@@ -29,52 +27,17 @@ from search_agent.probes import (
     read_execution_snapshot,
     validate_local_probes,
 )
+from search_agent.quality_gate import REVIEW_DIMENSIONS
 from search_agent.sandbox import (
     BoundedByteCapture,
     Sandbox,
     build_output_preview,
 )
 from search_agent.supervisor import run_supervisor
+from tests.brief_fixtures import load_brief
+from tests.supervisor_fakes import CallableSupervisor
 
-
-class CallableSupervisor:
-    """Fake OpenAI client for supervisor loops supporting callables + recording offered tools."""
-
-    def __init__(self, steps):
-        self.steps = list(steps)
-        self.seen_tools: list[list[dict]] = []
-        self._i = 0
-        self.chat = SimpleNamespace(completions=self)
-
-    def create(self, **kwargs):
-        self.seen_tools.append(list(kwargs.get("tools") or []))
-        step = self.steps[self._i]
-        self._i += 1
-        name, args = step(kwargs["messages"]) if callable(step) else step
-        call = SimpleNamespace(
-            id=f"sc_{self._i}",
-            type="function",
-            function=SimpleNamespace(name=name, arguments=json.dumps(args)),
-        )
-        msg = SimpleNamespace(
-            role="assistant",
-            content=None,
-            tool_calls=[call],
-            model_dump=lambda **_kw: {
-                "role": "assistant",
-                "tool_calls": [
-                    {
-                        "id": call.id,
-                        "type": "function",
-                        "function": {"name": name, "arguments": call.function.arguments},
-                    }
-                ],
-            },
-        )
-        return SimpleNamespace(
-            choices=[SimpleNamespace(message=msg, finish_reason="tool_calls")],
-            usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
-        )
+SAMPLE_CHARTER = load_brief("vpp-training")
 
 
 class CapturingFakeSandbox:
@@ -99,6 +62,16 @@ class CapturingFakeSandbox:
 
     def __exit__(self, *exc):
         return None
+
+    def annotate_target(self, target_image: str) -> None:
+        # Mirrors Sandbox.annotate_target: no Docker, so the fake image never matches.
+        self.env_info["target_image"] = target_image
+        self.env_info["matches_target"] = False
+
+    def probe_tools(self, names: list[str], timeout: int = 30) -> dict:
+        observed = {name: None for name in names}
+        self.env_info["observed_tools"] = dict(observed)
+        return observed
 
     def run(self, command: str) -> dict:
         # Used by read_sandbox_file GIT_NAME housekeeping check.
@@ -453,11 +426,11 @@ def test_researcher_v5a_probe_only_and_no_housekeeping_registration(tmp_path: Pa
         model="fake",
         client=ScriptedModel(steps),
         purpose="evidence_collection",
+        planner_brief=load_brief("vpp-training"),
         sandbox=sandbox,
-        contract_version="v5a",
         auto_embedder=False,
     )
-    assert result["contract_version"] == "5.0-alpha"
+    assert result["contract_version"] == "5.1"
     assert len(result["local_probes"]) == 1
     assert result["local_probes"][0]["execution_id"] == "exec_000001"
     # Only the 1 model-issued bash command was registered (not read_sandbox_file's GIT_NAME).
@@ -545,8 +518,7 @@ def test_failed_researcher_records_survive_and_supervisor_recovers_to_campaign_o
             model="fake",
             client=researcher_client,
             use_sandbox=True,
-            planner_charter=SAMPLE_CHARTER,
-            contract_version="v5a",
+            planner_brief=SAMPLE_CHARTER,
             research_kwargs={"max_turns": 4, "auto_embedder": False},
         )
 
@@ -572,30 +544,37 @@ def test_failed_researcher_records_survive_and_supervisor_recovers_to_campaign_o
                     "record_type": "execution",
                     "record_id": "exec_000001",
                 }
-            rec_resp = tool_msgs[2]
-            assert rec_resp["ok"] is True
-            assert "deterministic: True [0.1, 0.2]" in rec_resp["record"]["output"]
-            payload = _v4_finish(status="incomplete_budget", evidence=[], materials=[])
-            payload["evidence"] = []
-            payload["materials"] = []
-            for row in payload["requirement_coverage"]:
-                row["evidence_indices"] = []
-                if row["status"] == "supported":
-                    row["status"] = "partial"
-            payload["local_probes"] = [
-                {
-                    "run_id": captured_run_id["rid"],
-                    "execution_id": "exec_000001",
-                    "output_quote": "deterministic: True [0.1, 0.2]",
-                    "claim": "Two seeded runs matched rounded loss values.",
-                    "limitations": ["Small synthetic sandbox probe only."],
-                }
-            ]
-            return "finish_campaign", payload
+            if len(tool_msgs) == 3:
+                rec_resp = tool_msgs[2]
+                assert rec_resp["ok"] is True
+                assert "deterministic: True [0.1, 0.2]" in rec_resp["record"]["output"]
+                payload = _v5_payload(
+                    SAMPLE_CHARTER, status="incomplete_budget", evidence=[], materials=[]
+                )
+                payload["evidence"] = []
+                payload["materials"] = []
+                for row in payload["requirement_coverage"]:
+                    row["evidence_indices"] = []
+                    if row["status"] == "supported":
+                        row["status"] = "partial"
+                payload["local_probes"] = [
+                    {
+                        "run_id": captured_run_id["rid"],
+                        "execution_id": "exec_000001",
+                        "output_quote": "deterministic: True [0.1, 0.2]",
+                        "claim": "Two seeded runs matched rounded loss values.",
+                        "limitations": ["Small synthetic sandbox probe only."],
+                    }
+                ]
+                return "draft_campaign", payload
+            if len(tool_msgs) == 4:
+                assert tool_msgs[3]["ok"] is True
+                return "submit_quality_review", _review_args(1, "pass")
+            return "finish_campaign", {"candidate_id": "candidate_001", "revision": 1}
 
-        sup_client = CallableSupervisor([sup_step, sup_step, sup_step, sup_step])
+        sup_client = CallableSupervisor([sup_step] * 6)
         out = run_supervisor(
-            charter=SAMPLE_CHARTER,
+            planner_brief=SAMPLE_CHARTER,
             campaign_id=campaign_id,
             model="fake",
             client=sup_client,
@@ -603,11 +582,10 @@ def test_failed_researcher_records_survive_and_supervisor_recovers_to_campaign_o
             max_research_runs=1,
             max_supervisor_turns=6,
             campaigns_dir=campaigns_dir,
-            contract_version="v5a",
         )
 
     finished = out["result"]
-    assert finished["contract_version"] == "5.0-alpha"
+    assert finished["contract_version"] == "5.1"
     assert len(finished["verified_probes"]) == 1
     assert finished["verified_probes"][0]["execution_id"] == "exec_000001"
 
@@ -661,13 +639,12 @@ def test_exact_lookup_refuses_path_traversal_and_cross_campaign(tmp_path: Path):
 def test_v5_supervisor_fails_closed_without_campaigns_dir():
     with pytest.raises(ValueError, match="campaigns_dir"):
         run_supervisor(
-            charter=SAMPLE_CHARTER,
+            planner_brief=SAMPLE_CHARTER,
             campaign_id="c1",
             model="fake",
-            client=ScriptedSupervisor([]),
+            client=CallableSupervisor([]),
             conduct_research=lambda brief: {},
             campaigns_dir=None,
-            contract_version="v5a",
         )
 
 
@@ -704,14 +681,14 @@ def test_v5_forced_finalization_allows_get_research_record_before_final_turn(tmp
             "usage": {},
         }
 
-    def finish_step(_messages):
-        payload = _v4_finish(status="incomplete_budget", evidence=[], materials=[])
-        payload["evidence"] = []
-        payload["materials"] = []
-        for row in payload["requirement_coverage"]:
-            row["evidence_indices"] = []
-            if row["status"] == "supported":
-                row["status"] = "partial"
+    def draft_step(_messages):
+        payload = _v5_payload(
+            SAMPLE_CHARTER,
+            status="incomplete_budget",
+            evidence=[],
+            materials=[],
+            coverage=None,
+        )
         payload["local_probes"] = [
             {
                 "run_id": "run-1",
@@ -721,10 +698,33 @@ def test_v5_forced_finalization_allows_get_research_record_before_final_turn(tmp
                 "limitations": ["Sandbox only."],
             }
         ]
-        return "finish_campaign", payload
+        return "draft_campaign", payload
 
-    # max_supervisor_turns=1: turn 1 runs conduct_research; turn 2 is forced finalize turn 1
-    # (allows get_research_record!); turn 3 is forced finalize turn 2 (submits finish_campaign).
+    def review_step(_messages):
+        return "submit_quality_review", {
+            "candidate_id": "candidate_001",
+            "revision": 1,
+            "decision": "pass",
+            "assessments": [
+                {
+                    "dimension": d,
+                    "assessment": "adequate",
+                    "finding": f"{d} reviewed.",
+                    "evidence_refs": [],
+                    "recommended_action": "",
+                }
+                for d in REVIEW_DIMENSIONS
+            ],
+            "additional_research_needed": False,
+            "research_gap": "",
+            "summary": "Reviewed.",
+        }
+
+    def finish_step(_messages):
+        return "finish_campaign", {"candidate_id": "candidate_001", "revision": 1}
+
+    # Ordinary turns: 1 research + 1 lookup. Tail (review_tail_turns=3): draft, review, finish.
+    # Turn 2 is ordinary and lookup-permitted; the tail never offers conduct_research.
     sup = CallableSupervisor(
         [
             ("conduct_research", {"brief": "Probe"}),
@@ -732,21 +732,27 @@ def test_v5_forced_finalization_allows_get_research_record_before_final_turn(tmp
                 "get_research_record",
                 {"run_id": "run-1", "record_type": "execution", "record_id": "exec_000001"},
             ),
+            draft_step,
+            review_step,
             finish_step,
         ]
     )
     out = run_supervisor(
-        charter=SAMPLE_CHARTER,
+        planner_brief=SAMPLE_CHARTER,
         campaign_id="c-ff",
         model="fake",
         client=sup,
         conduct_research=conduct,
         max_research_runs=2,
-        max_supervisor_turns=1,
+        max_supervisor_turns=2,
+        review_tail_turns=3,
         campaigns_dir=campaigns_dir,
-        contract_version="v5a",
     )
     assert out["result"]["status"] == "incomplete_budget"
-    # Verify turn 2 offered get_research_record + finish_campaign (and not conduct_research).
+    # Turn 2 (ordinary) offers the record lookup; the protected tail never offers research.
     turn2_tools = {t["function"]["name"] for t in sup.seen_tools[1]}
-    assert turn2_tools == {"get_research_record", "finish_campaign"}
+    assert "get_research_record" in turn2_tools
+    assert "conduct_research" in turn2_tools
+    tail_tools = {t["function"]["name"] for t in sup.seen_tools[2]}
+    assert "conduct_research" not in tail_tools
+    assert "get_research_record" in tail_tools

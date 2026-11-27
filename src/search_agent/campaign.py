@@ -44,6 +44,13 @@ def _connect(db_path: Path) -> sqlite3.Connection:
     return conn
 
 
+_CAMPAIGN_OUTCOME_COLUMNS = {
+    "status": "TEXT NOT NULL DEFAULT 'incomplete'",
+    "summary_json": "TEXT NOT NULL DEFAULT '{}'",
+    "summary_sha256": "TEXT NOT NULL DEFAULT ''",
+}
+
+
 def _init_schema(conn: sqlite3.Connection) -> None:
     conn.executescript(
         """
@@ -106,6 +113,19 @@ def _init_schema(conn: sqlite3.Connection) -> None:
             PRIMARY KEY (run_id, execution_id),
             FOREIGN KEY (run_id) REFERENCES runs(run_id)
         );
+        CREATE TABLE IF NOT EXISTS campaign_outcomes (
+            campaign_id TEXT PRIMARY KEY,
+            brief_sha256 TEXT NOT NULL,
+            output_path TEXT NOT NULL,
+            output_sha256 TEXT NOT NULL,
+            recorded_at TEXT NOT NULL,
+            status TEXT NOT NULL DEFAULT 'incomplete',
+            materials_json TEXT NOT NULL,
+            summary_json TEXT NOT NULL DEFAULT '{}',
+            summary_sha256 TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS campaign_outcomes_brief
+            ON campaign_outcomes(brief_sha256);
         CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(
             campaign_id,
             run_id,
@@ -117,6 +137,11 @@ def _init_schema(conn: sqlite3.Connection) -> None:
         );
         """
     )
+    # Catalogs created before campaign summaries lack these columns; add them in place.
+    existing = {row[1] for row in conn.execute("PRAGMA table_info(campaign_outcomes)")}
+    for column, definition in _CAMPAIGN_OUTCOME_COLUMNS.items():
+        if column not in existing:
+            conn.execute(f"ALTER TABLE campaign_outcomes ADD COLUMN {column} {definition}")
     conn.commit()
 
 
@@ -1291,6 +1316,98 @@ class CampaignCatalog:
             "limit": lim,
             "next_offset": next_offset,
         }
+
+    def source_identity(self, campaign_id: str, run_id: str, source_id: str) -> str | None:
+        """Origin URL of a source registered under this campaign's attached runs, if any."""
+        row = self._conn.execute(
+            """
+            SELECT o.origin_url AS origin_url
+            FROM source_occurrences o
+            JOIN campaign_runs cr ON cr.run_id = o.run_id
+            WHERE cr.campaign_id = ? AND o.run_id = ? AND o.source_id = ?
+            LIMIT 1
+            """,
+            (campaign_id, run_id, source_id),
+        ).fetchone()
+        return str(row["origin_url"]) if row else None
+
+    def record_campaign_outcome(
+        self,
+        *,
+        campaign_id: str,
+        brief_sha256: str,
+        output_path: Path,
+        output_sha256: str,
+        status: str,
+        materials: list[dict[str, Any]],
+        summary: dict[str, Any],
+    ) -> None:
+        """Record one campaign's same-brief summary, ready or nonready.
+
+        ``status`` is ``ready`` only for a verified, accepted campaign; ``materials`` holds
+        selected primary materials only for ``ready``. The saved output's digest is stored with
+        the summary; history readers re-hash the saved file before trusting anything here.
+        """
+        summary_json = json.dumps(summary, ensure_ascii=False, sort_keys=True)
+        self._conn.execute(
+            """
+            INSERT INTO campaign_outcomes(
+                campaign_id, brief_sha256, output_path, output_sha256, recorded_at,
+                status, materials_json, summary_json, summary_sha256
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(campaign_id) DO UPDATE SET
+              brief_sha256=excluded.brief_sha256,
+              output_path=excluded.output_path,
+              output_sha256=excluded.output_sha256,
+              recorded_at=excluded.recorded_at,
+              status=excluded.status,
+              materials_json=excluded.materials_json,
+              summary_json=excluded.summary_json,
+              summary_sha256=excluded.summary_sha256
+            """,
+            (
+                campaign_id,
+                brief_sha256,
+                str(Path(output_path).resolve()),
+                output_sha256,
+                utc_now(),
+                status,
+                json.dumps(materials, ensure_ascii=False, sort_keys=True),
+                summary_json,
+                hashlib.sha256(summary_json.encode("utf-8")).hexdigest(),
+            ),
+        )
+        self._conn.commit()
+
+    def list_campaign_outcomes(
+        self, brief_sha256: str, *, exclude_campaign_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        """Recorded campaign summaries for exactly this brief hash, oldest first."""
+        rows = self._conn.execute(
+            """
+            SELECT campaign_id, brief_sha256, output_path, output_sha256, recorded_at,
+                   status, materials_json, summary_json, summary_sha256
+            FROM campaign_outcomes
+            WHERE brief_sha256 = ? AND campaign_id != ?
+            ORDER BY recorded_at, campaign_id
+            """,
+            (brief_sha256, exclude_campaign_id or ""),
+        ).fetchall()
+        return [
+            {
+                "campaign_id": str(row["campaign_id"]),
+                "brief_sha256": str(row["brief_sha256"]),
+                "output_path": str(row["output_path"]),
+                "output_sha256": str(row["output_sha256"]),
+                "recorded_at": str(row["recorded_at"]),
+                "status": str(row["status"]),
+                "materials": json.loads(row["materials_json"]),
+                "summary": json.loads(row["summary_json"]),
+                "summary_sha256": str(row["summary_sha256"]),
+                "summary_json": str(row["summary_json"]),
+            }
+            for row in rows
+        ]
 
     def describe_campaign_environments(
         self, campaign_id: str, run_ids: set[str] | None = None

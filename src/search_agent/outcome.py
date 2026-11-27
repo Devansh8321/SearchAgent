@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from .directions import normalize_directions
 from .run_meta import load_run_manifest
 
 MAX_SOURCE_LEADS = 20
@@ -105,6 +106,9 @@ def build_run_outcome(
                 "established": str(summary.get("established") or ""),
                 "limitations": str(summary.get("limitations") or ""),
             }
+            directions = normalize_directions(summary.get("directions"))
+            if directions:
+                envelope["investigation_summary"]["directions"] = directions
         return envelope
 
     return {

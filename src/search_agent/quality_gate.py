@@ -2,7 +2,7 @@
 
 Pure state and validation logic. The supervisor loop (``supervisor.run_supervisor``)
 owns model turns, dispatch and persistence; this module owns the candidate store,
-review validation, phase routing, and budget rules for ``contract_version='v5'``.
+review validation, phase routing, and budget rules for the V5.1 contract.
 
 Phases (per model turn, determined at turn start):
   research        conduct_research (ordinary turns, attempts remaining), draft_campaign
@@ -25,7 +25,8 @@ from .finish import (
     QUALITY_REVIEW_MARKER,
     _format_schema_error,
     canonical_payload_sha256,
-    finish_schema_for_mode,
+    finish_schema,
+    review_record_sha256,
 )
 
 GATE_MARKER = QUALITY_REVIEW_MARKER
@@ -52,6 +53,7 @@ REVIEW_DIMENSIONS = (
     "public_solvability_leakage",
     "verification_constructibility",
     "readiness_and_research_efficiency",
+    "charter_and_workflow_fidelity",
 )
 REVIEW_ASSESSMENTS = ("adequate", "needs_refinement", "critical_issue")
 REVIEW_DECISIONS = ("pass", "revise", "unresolved")
@@ -63,11 +65,11 @@ READ_ONLY_CALL_CAP = 60
 MAX_REPORTED_ERRORS = 12
 
 
-def structural_errors(payload: Any, *, mode: str, contract_version: str) -> list[str]:
+def structural_errors(payload: Any) -> list[str]:
     """Schema-only checks used to reject a draft; semantic checks are prechecks."""
     if not isinstance(payload, dict):
         return ["draft_campaign requires one JSON object with the full 18-field seed"]
-    schema = finish_schema_for_mode(mode, contract_version=contract_version)
+    schema = finish_schema()
     errors = sorted(
         jsonschema.Draft7Validator(schema).iter_errors(payload),
         key=lambda e: ([str(p) for p in e.absolute_path], e.message),
@@ -99,7 +101,7 @@ class QualityGate:
         self.revision = 0
         self.payload: dict[str, Any] | None = None
         self.fingerprint: str | None = None
-        self.charter_sha256: str | None = None
+        self.brief_sha256: str | None = None
         self.reviews: list[dict[str, Any]] = []
         self.research_focus: str | None = None
         self.last_errors: list[str] = []
@@ -159,12 +161,12 @@ class QualityGate:
         self,
         payload: dict[str, Any],
         *,
-        charter_sha256: str | None,
+        brief_sha256: str | None,
         precheck: list[str],
     ) -> dict[str, Any]:
         """Persist a structurally valid draft as a new revision (or reuse identical)."""
         fingerprint = canonical_payload_sha256(payload)
-        self.charter_sha256 = charter_sha256
+        self.brief_sha256 = brief_sha256
         self.last_errors = []
         if self.payload is not None and fingerprint == self.fingerprint:
             # Identical canonical payload: same revision, but still needs a fresh
@@ -356,7 +358,13 @@ class QualityGate:
         )
 
     def binding(self) -> dict[str, Any]:
-        review = self.latest_review() or {}
+        """Host metadata that ties the finalized seed to the review that approved it.
+
+        The full reviewed record is embedded and digested so an offline verifier can
+        recompute the digest and check that its revision, review_id and decision match the
+        finalized binding fields.
+        """
+        review = copy.deepcopy(self.latest_review() or {})
         return {
             "marker": GATE_MARKER,
             "candidate_id": CANDIDATE_ID,
@@ -364,7 +372,9 @@ class QualityGate:
             "fingerprint": self.fingerprint,
             "review_id": review.get("review_id"),
             "decision": review.get("decision"),
-            "charter_sha256": self.charter_sha256,
+            "planner_brief_sha256": self.brief_sha256,
+            "review": review,
+            "review_sha256": review_record_sha256(review),
         }
 
     def to_dict(self) -> dict[str, Any]:
@@ -377,7 +387,7 @@ class QualityGate:
             "candidate_id": CANDIDATE_ID,
             "revision": self.revision,
             "fingerprint": self.fingerprint,
-            "charter_sha256": self.charter_sha256,
+            "planner_brief_sha256": self.brief_sha256,
             "candidate": copy.deepcopy(self.payload),
             "reviews": copy.deepcopy(self.reviews),
             "research_focus": self.research_focus,

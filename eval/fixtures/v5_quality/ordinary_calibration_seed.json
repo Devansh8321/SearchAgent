@@ -229,8 +229,8 @@
       }
     ],
     "resource_proposal": {
-      "cpu_cores": 2,
-      "memory_mib": 1024,
+      "cpu_limit": 2,
+      "memory_mib_limit": 1024,
       "disk_mib": 512,
       "runtime_seconds": 120,
       "gpu_required": false,

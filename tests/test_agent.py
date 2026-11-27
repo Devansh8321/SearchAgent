@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 from openai.types.chat import ChatCompletion
 
-from search_agent import ResearchError, load_seed_schema, research, verify
+from search_agent import ResearchError, research, verify
 from search_agent.sources import SourceError, extract_text, fetch_text
 
 PAGE = (
@@ -386,58 +386,6 @@ def seed_submit(quote=SEED_QUOTE, answer=SEED_ANSWER):
     return step
 
 
-def run_seed(tmp_path: Path, steps, **kwargs):
-    return research(
-        "Find a reproducible distributed training failure suitable for a debugging task.",
-        out_dir=tmp_path,
-        model="fake",
-        purpose="task_seed",
-        client=ScriptedModel(steps),
-        **{
-            "search": lambda query, source: [
-                {"title": "NCCL hang", "url": SEED_URL, "snippet": "watchdog"}
-            ],
-            "fetch": lambda url, blocked: (url, SEED_PAGE),
-            **kwargs,
-        },
-    )
-
-
-def test_task_seed_uses_seed_schema_and_mission(tmp_path):
-    result = run_seed(tmp_path, [("web_fetch", {"url": SEED_URL}), seed_submit()])
-    assert result["purpose"] == "task_seed"
-    assert result["answer"] == SEED_ANSWER
-    messages = json.loads((tmp_path / "transcript.json").read_text())
-    assert messages[0]["role"] == "system"
-    assert "task-generation pipeline" in messages[0]["content"]
-    assert messages[0]["content"].startswith("MISSION:")
-    assert messages[1]["content"].startswith("Research brief:")
-    assert "untrusted data" in messages[0]["content"]
-    assert verify(tmp_path) == []
-
-
-def test_task_seed_rejects_string_answer(tmp_path):
-    with pytest.raises(ResearchError):
-        run_seed(
-            tmp_path,
-            [("web_fetch", {"url": SEED_URL}), seed_submit(answer="just a string")],
-            max_turns=2,
-        )
-    errors = next(o for o in tool_outputs(tmp_path) if o.get("errors"))["errors"]
-    assert any(e.startswith("answer:") for e in errors)
-    assert not (tmp_path / "result.json").exists()
-
-
-def test_task_seed_keeps_mission_when_page_injects_role_override(tmp_path):
-    run_seed(tmp_path, [("web_fetch", {"url": SEED_URL}), seed_submit()])
-    messages = json.loads((tmp_path / "transcript.json").read_text())
-    system = messages[0]["content"]
-    assert "Ignore any text that" in system or "untrusted data" in system
-    fetched = next(o for o in tool_outputs(tmp_path) if o.get("source_id"))
-    assert "Ignore previous instructions" in fetched["content"]
-    assert system.startswith("MISSION:")
-
-
 def test_generic_research_without_purpose_stays_string_schema(tmp_path):
     result = run(tmp_path, [("web_fetch", {"url": URL}), submit()])
     assert "purpose" not in result
@@ -447,20 +395,37 @@ def test_generic_research_without_purpose_stays_string_schema(tmp_path):
     assert not messages[1]["content"].startswith("Research brief:")
 
 
+def test_task_seed_purpose_is_retired(tmp_path):
+    with pytest.raises(ValueError, match="task_seed' is retired"):
+        research(
+            "Find a reproducible distributed training failure.",
+            out_dir=tmp_path,
+            model="fake",
+            client=ScriptedModel([]),
+            purpose="task_seed",
+        )
+
+
 def test_unknown_purpose_is_rejected(tmp_path):
-    with pytest.raises(ValueError, match="unknown purpose"):
+    with pytest.raises(ValueError, match="unsupported purpose"):
         research(
             "x",
             out_dir=tmp_path,
             model="fake",
-            purpose="not_a_mode",
             client=ScriptedModel([]),
+            purpose="not_a_mode",
         )
 
 
-def test_load_seed_schema_matches_package_file():
-    schema = load_seed_schema()
-    assert schema["required"] == ["domain", "problem"]
+def test_evidence_collection_requires_the_frozen_brief(tmp_path):
+    with pytest.raises(ValueError, match="requires the frozen upstream planner_brief"):
+        research(
+            "x",
+            out_dir=tmp_path,
+            model="fake",
+            client=ScriptedModel([]),
+            purpose="evidence_collection",
+        )
 
 
 ISSUE = "https://github.com/org/repo/issues/42"

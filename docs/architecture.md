@@ -171,7 +171,7 @@ Canonical JSON Schemas live under [`schemas/`](../schemas/):
 - [`schemas/planner_brief.json`](../schemas/planner_brief.json) — frozen Planner charter.
 - [`schemas/findings.json`](../schemas/findings.json) / [`schemas/findings_v5.json`](../schemas/findings_v5.json) — researcher submission payloads (V4 vs. V5A/V5 with `local_probes`).
 - [`schemas/finish_v5.json`](../schemas/finish_v5.json) — 18-field full-V5 supervisor seed payload.
-- [`schemas/seed.json`](../schemas/seed.json) — legacy standalone `--purpose task_seed` schema.
+- The legacy standalone `task_seed` schema was retired with the V5.1 contract; the only generation path takes the full upstream planner brief.
 
 **Reference-only `finish_campaign` (full V5):**
 ```json

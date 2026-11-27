@@ -1,4 +1,4 @@
-"""V4 provisional finish schema and host-side acceptance checks."""
+"""V5.1 finish payload validation and offline campaign verification."""
 
 from __future__ import annotations
 
@@ -11,9 +11,14 @@ import jsonschema
 
 from .agent import check_evidence
 from .campaign import CampaignCatalog
-from .planner import build_requirement_inventory, canonical_charter_sha256
-from .probes import ExecutionResolver, validate_local_probes
-from .run_meta import is_v5_contract, normalize_contract_version
+from .planner import (
+    PlannerBriefError,
+    build_requirement_inventory,
+    canonical_brief_sha256,
+    validate_planner_brief,
+)
+from .probes import ExecutionError, ExecutionResolver, validate_local_probes
+from .run_meta import normalize_contract_version
 from .sources import SourceError, read_source
 
 FINISH_V5_SCHEMA_PATH = Path(__file__).resolve().parents[2] / "schemas" / "finish_v5.json"
@@ -23,173 +28,9 @@ def load_finish_v5_schema() -> dict[str, Any]:
     """Load the consolidated 18-field V5 finish JSON Schema."""
     return json.loads(FINISH_V5_SCHEMA_PATH.read_text(encoding="utf-8"))
 
-COVERAGE_STATUSES = ("supported", "partial", "unsupported", "not_established")
-MATERIAL_ROLES = ("primary", "supporting")
-
-FINISH_SCHEMA_LEGACY: dict[str, Any] = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["seed", "evidence", "status", "confidence", "open_gaps", "rationale"],
-    "properties": {
-        "seed": {
-            "type": "object",
-            "additionalProperties": False,
-            "required": ["domain", "problem"],
-            "properties": {
-                "domain": {"type": "string"},
-                "problem": {"type": "string"},
-            },
-        },
-        "evidence": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "additionalProperties": False,
-                "required": ["claim", "run_id", "source_id", "quote"],
-                "properties": {
-                    "claim": {"type": "string"},
-                    "run_id": {"type": "string"},
-                    "source_id": {"type": "string"},
-                    "quote": {"type": "string"},
-                },
-            },
-        },
-        "status": {
-            "type": "string",
-            "enum": ["ready", "incomplete_budget", "blocked"],
-        },
-        "confidence": {"type": "string", "enum": ["high", "medium", "low"]},
-        "open_gaps": {"type": "array", "items": {"type": "string"}},
-        "rationale": {"type": "string"},
-    },
-}
-
-_REQUIREMENT_COVERAGE_ITEM = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["requirement_ref", "status", "assessment", "evidence_indices"],
-    "properties": {
-        "requirement_ref": {"type": "string"},
-        "status": {"type": "string", "enum": list(COVERAGE_STATUSES)},
-        "assessment": {"type": "string"},
-        "evidence_indices": {
-            "type": "array",
-            "items": {"type": "integer", "minimum": 0},
-        },
-    },
-}
-
-_MATERIAL_ITEM = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["role", "description", "run_id", "source_id"],
-    "properties": {
-        "role": {"type": "string", "enum": list(MATERIAL_ROLES)},
-        "description": {"type": "string"},
-        "run_id": {"type": "string"},
-        "source_id": {"type": "string"},
-    },
-}
-
-_CONSTRUCTION_DIRECTION = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": [
-        "professional_goal",
-        "initial_state",
-        "difficulty_crux",
-        "intended_work",
-        "completion_evidence",
-        "feasibility",
-    ],
-    "properties": {
-        "professional_goal": {"type": "string"},
-        "initial_state": {"type": "string"},
-        "difficulty_crux": {"type": "string"},
-        "intended_work": {"type": "array", "items": {"type": "string"}},
-        "completion_evidence": {"type": "array", "items": {"type": "string"}},
-        "feasibility": {"type": "string"},
-    },
-}
-
-FINISH_SCHEMA_V4: dict[str, Any] = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": [
-        "seed",
-        "evidence",
-        "requirement_coverage",
-        "materials",
-        "construction_direction",
-        "status",
-        "confidence",
-        "open_gaps",
-        "rationale",
-    ],
-    "properties": {
-        **FINISH_SCHEMA_LEGACY["properties"],
-        "requirement_coverage": {
-            "type": "array",
-            "items": _REQUIREMENT_COVERAGE_ITEM,
-        },
-        "materials": {"type": "array", "items": _MATERIAL_ITEM},
-        "construction_direction": _CONSTRUCTION_DIRECTION,
-    },
-}
-
-
-_LOCAL_PROBE_ITEM: dict[str, Any] = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": ["run_id", "execution_id", "output_quote", "claim", "limitations"],
-    "properties": {
-        "run_id": {"type": "string", "minLength": 1},
-        "execution_id": {"type": "string", "minLength": 1},
-        "output_quote": {"type": "string", "minLength": 1},
-        "claim": {"type": "string", "minLength": 1},
-        "limitations": {
-            "type": "array",
-            "minItems": 1,
-            "items": {"type": "string", "minLength": 1},
-        },
-    },
-}
-
-FINISH_SCHEMA_V5A: dict[str, Any] = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": [
-        *FINISH_SCHEMA_V4["required"],
-        "local_probes",
-    ],
-    "properties": {
-        **FINISH_SCHEMA_V4["properties"],
-        "local_probes": {"type": "array", "items": _LOCAL_PROBE_ITEM},
-    },
-}
-
-FINISH_SCHEMA_V5A_LEGACY: dict[str, Any] = {
-    "type": "object",
-    "additionalProperties": False,
-    "required": [
-        *FINISH_SCHEMA_LEGACY["required"],
-        "local_probes",
-    ],
-    "properties": {
-        **FINISH_SCHEMA_LEGACY["properties"],
-        "local_probes": {"type": "array", "items": _LOCAL_PROBE_ITEM},
-    },
-}
-
-
-def finish_schema_for_mode(mode: str, *, contract_version: str = "v4") -> dict[str, Any]:
-    norm = normalize_contract_version(contract_version)
-    if norm == "v5":
-        return load_finish_v5_schema()
-    if norm == "v5a":
-        return FINISH_SCHEMA_V5A if mode == "planner" else FINISH_SCHEMA_V5A_LEGACY
-    return FINISH_SCHEMA_V4 if mode == "planner" else FINISH_SCHEMA_LEGACY
-
+def finish_schema() -> dict[str, Any]:
+    """The only finish schema: the consolidated V5.1 candidate (finish_v5.json)."""
+    return load_finish_v5_schema()
 
 QUALITY_REVIEW_MARKER = "v5-quality-review-1"
 
@@ -212,6 +53,21 @@ def verify_quality_review_binding(binding: Any, payload: dict[str, Any]) -> list
             "quality review binding fingerprint mismatch: the seed changed after its "
             f"review (recorded {recorded[:12]} != actual {actual[:12]})"
         )
+    review = binding.get("review")
+    if not isinstance(review, dict) or not review:
+        errors.append("quality_review_binding is missing the reviewed record")
+    else:
+        if review_record_sha256(review) != binding.get("review_sha256"):
+            errors.append("quality review record digest mismatch: the review was altered")
+        if review.get("revision") != binding.get("revision"):
+            errors.append(
+                f"quality review was issued for revision {review.get('revision')!r}, "
+                f"but the finalized revision is {binding.get('revision')!r}"
+            )
+        if review.get("review_id") != binding.get("review_id"):
+            errors.append("quality review id does not match the binding")
+        if review.get("decision") != binding.get("decision"):
+            errors.append("quality review decision does not match the binding")
     decision = binding.get("decision")
     if decision not in ("pass", "unresolved"):
         errors.append(f"quality review decision {decision!r} does not authorize finalization")
@@ -225,40 +81,26 @@ def verify_quality_review_binding(binding: Any, payload: dict[str, Any]) -> list
     return errors
 
 
+def review_record_sha256(review: dict[str, Any]) -> str:
+    """Digest of one host-recorded quality review (sorted keys, compact JSON)."""
+    blob = json.dumps(review, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
 def canonical_payload_sha256(payload: dict[str, Any]) -> str:
     """Stable digest of a model-submitted finish payload (sorted keys, compact JSON)."""
     blob = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
-def expected_requirement_refs(charter: dict[str, Any]) -> list[str]:
-    refs: list[str] = []
-    for i, _ in enumerate(charter.get("required_mechanisms") or []):
-        refs.append(f"required_mechanisms[{i}]")
-    for i, _ in enumerate(charter.get("research_questions") or []):
-        refs.append(f"research_questions[{i}]")
-    for i, _ in enumerate(charter.get("requested_materials") or []):
-        refs.append(f"requested_materials[{i}]")
-    constraints = charter.get("constraints") or {}
-    if isinstance(constraints, dict):
-        for key in constraints:
-            refs.append(f"constraints.{key}")
-    return refs
+def expected_requirement_refs(inventory: list[dict[str, Any]]) -> list[str]:
+    """Every host inventory reference, in inventory order."""
+    return [str(item["requirement_ref"]) for item in inventory]
 
 
-def mandatory_requirement_refs(charter: dict[str, Any]) -> set[str]:
-    refs = {
-        f"required_mechanisms[{i}]"
-        for i, _ in enumerate(charter.get("required_mechanisms") or [])
-    }
-    constraints = charter.get("constraints") or {}
-    if isinstance(constraints, dict):
-        for key in constraints:
-            if str(key).startswith("proposed_"):
-                continue
-            refs.add(f"constraints.{key}")
-    return refs
-
+def mandatory_requirement_refs(inventory: list[dict[str, Any]]) -> set[str]:
+    """Inventory references the host marks mandatory (policy, not model-controlled)."""
+    return {str(item["requirement_ref"]) for item in inventory if item.get("mandatory")}
 
 MAX_VALIDATION_ERRORS = 12
 
@@ -309,15 +151,84 @@ def _check_index_bounds(
                 )
 
 
+_MIB = 1024 * 1024
+
+
+def _exceeds(value: Any, bound: Any) -> bool:
+    """True only when both are numbers and value is above bound (missing values are checked
+    by the schema, not here)."""
+    return (
+        isinstance(value, (int, float))
+        and isinstance(bound, (int, float))
+        and value > bound
+    )
+
+
+def _check_resource_proposal(
+    proposal: dict[str, Any],
+    *,
+    planner_brief: dict[str, Any] | None,
+    errors: list[str],
+) -> None:
+    """Ceiling and reservation checks for the model's target-resource proposal.
+
+    The planner's frozen ``environment_contract`` is the target ceiling: refined limits may
+    tighten it but never enlarge it (no autonomous enlargement). Requests are reservations
+    and must fit inside the limit they reserve against. The planner estimate itself lives in
+    the host-held brief and is not editable through this payload.
+    """
+    if not proposal:
+        return
+    cpu_limit = proposal.get("cpu_limit")
+    mem_limit = proposal.get("memory_mib_limit")
+    cpu_request = proposal.get("cpu_request")
+    mem_request = proposal.get("memory_mib_request")
+    if _exceeds(cpu_request, cpu_limit):
+        errors.append(
+            "resource_proposal.cpu_request must be <= cpu_limit (a reservation cannot "
+            "exceed the execution ceiling)."
+        )
+    if _exceeds(mem_request, mem_limit):
+        errors.append(
+            "resource_proposal.memory_mib_request must be <= memory_mib_limit (a "
+            "reservation cannot exceed the execution ceiling)."
+        )
+    if planner_brief is None:
+        return
+    env = planner_brief.get("environment_contract") or {}
+    ceiling_cpu = env.get("cpu_limit")
+    ceiling_mem = env.get("memory_mib_limit")
+    if _exceeds(cpu_limit, ceiling_cpu):
+        errors.append(
+            f"resource_proposal.cpu_limit {cpu_limit} exceeds the frozen "
+            f"environment_contract.cpu_limit {ceiling_cpu}. Refine within the target ceiling."
+        )
+    if _exceeds(mem_limit, ceiling_mem):
+        errors.append(
+            f"resource_proposal.memory_mib_limit {mem_limit} exceeds the frozen "
+            f"environment_contract.memory_mib_limit {ceiling_mem}. Refine within the "
+            "target ceiling."
+        )
+    disk_mib = proposal.get("disk_mib")
+    workspace_total = env.get("workspace_total_bytes")
+    if isinstance(disk_mib, (int, float)) and isinstance(workspace_total, (int, float)) and (
+        disk_mib * _MIB > workspace_total
+    ):
+        errors.append(
+            f"resource_proposal.disk_mib {disk_mib} exceeds the declared "
+            f"environment_contract.workspace_total_bytes ({workspace_total} bytes)."
+        )
+
+
 def _validate_v5_finish_semantics(
     args: dict[str, Any],
     *,
-    charter: dict[str, Any] | None,
+    planner_brief: dict[str, Any] | None,
     requirement_inventory: list[dict[str, Any]] | None,
     policy_overrides: dict[str, dict[str, Any]] | None,
     artifacts_enabled: bool,
 ) -> list[str]:
-    """V5B+V5C structural/provenance checks separated from proportional readiness gates."""
+    """Structural, provenance and proportional readiness checks for a V5.1 payload."""
     errors: list[str] = []
     evidence = args.get("evidence") or []
     local_probes = args.get("local_probes") or []
@@ -334,8 +245,8 @@ def _validate_v5_finish_semantics(
         list(requirement_inventory)
         if requirement_inventory is not None
         else (
-            build_requirement_inventory(charter, policy_overrides=policy_overrides)
-            if charter is not None
+            build_requirement_inventory(planner_brief, policy_overrides=policy_overrides)
+            if planner_brief is not None
             else []
         )
     )
@@ -428,6 +339,20 @@ def _validate_v5_finish_semantics(
                 f"materials[{i}].material_id {mid!r} is duplicated. Material IDs must be unique."
             )
         seen_material_ids.add(mid)
+        role = str(mat.get("research_role") or "")
+        has_links = bool(mat.get("evidence_indices") or mat.get("probe_indices"))
+        if role == "primary" and not has_links:
+            errors.append(
+                f"materials[{i}] ({mid}) is research_role='primary' but links no evidence or "
+                "probe. A primary material must be tied to the verified research record that "
+                "informs its construction choice; otherwise use 'background' or 'constructed'."
+            )
+        if role == "constructed" and mat.get("origin") == "acquired_existing":
+            errors.append(
+                f"materials[{i}] ({mid}) is research_role='constructed' but origin="
+                "'acquired_existing'. Acquired artifacts are existing material, not "
+                "author-built fixtures."
+            )
         _check_index_bounds(
             mat.get("evidence_indices") or [],
             array_len=len(evidence),
@@ -462,8 +387,9 @@ def _validate_v5_finish_semantics(
     ):
         errors.append(
             "resource_proposal uses basis='observed_probe' but probe_indices is empty. "
-            "Link the supporting local probe or use basis='estimate' / 'charter_constraint'."
+            "Link the supporting local probe or use basis='estimate' / 'supplied'."
         )
+    _check_resource_proposal(resource_proposal, planner_brief=planner_brief, errors=errors)
 
     for i, gap in enumerate(open_gaps):
         for ref in gap.get("requirement_refs") or []:
@@ -552,7 +478,7 @@ def _validate_v5_finish_semantics(
                     "Cannot report ready: material(s) "
                     f"{', '.join(acquired)} require origin='acquired_existing', but verified "
                     "artifact transfer is unavailable prior to V5D. Use status='blocked' or "
-                    "'incomplete_budget' with a blocking open_gap, or use a charter-permitted "
+                    "'incomplete_budget' with a blocking open_gap, or use a brief-permitted "
                     "faithful_reduction / synthetic strategy."
                 )
         if material_kind == "real_material" and not evidence and not local_probes:
@@ -567,17 +493,25 @@ def _validate_v5_finish_semantics(
 def validate_finish_payload(
     args: dict[str, Any],
     *,
-    mode: str,
-    charter: dict[str, Any] | None = None,
-    contract_version: str = "v4",
+    planner_brief: dict[str, Any] | None = None,
     requirement_inventory: list[dict[str, Any]] | None = None,
     policy_overrides: dict[str, dict[str, Any]] | None = None,
     artifacts_enabled: bool = False,
 ) -> list[str]:
-    """Structural + coverage integrity checks. Returns error messages."""
-    norm = normalize_contract_version(contract_version)
-    schema = finish_schema_for_mode(mode, contract_version=norm)
-    validator = jsonschema.Draft7Validator(schema)
+    """Schema, coverage, basis and readiness checks for a V5.1 finish payload.
+
+    The inventory is the campaign-held host inventory when supplied; otherwise it is
+    regenerated from ``planner_brief``. Returns error messages (empty when valid).
+    """
+    if requirement_inventory is None:
+        if planner_brief is None:
+            raise ValueError(
+                "validate_finish_payload requires planner_brief or requirement_inventory"
+            )
+        requirement_inventory = build_requirement_inventory(
+            planner_brief, policy_overrides=policy_overrides
+        )
+    validator = jsonschema.Draft7Validator(finish_schema())
     schema_errors = sorted(
         validator.iter_errors(args),
         key=lambda e: ([str(p) for p in e.absolute_path], e.message),
@@ -588,81 +522,14 @@ def validate_finish_payload(
         if remaining > 0:
             formatted.append(f"... and {remaining} more schema error(s).")
         return formatted
-    if norm == "v5":
-        return _validate_v5_finish_semantics(
-            args,
-            charter=charter,
-            requirement_inventory=requirement_inventory,
-            policy_overrides=policy_overrides,
-            artifacts_enabled=artifacts_enabled,
-        )
-    if mode != "planner" or charter is None:
-        return []
-    errors: list[str] = []
-    evidence = args.get("evidence") or []
-    coverage = args.get("requirement_coverage") or []
-    expected = expected_requirement_refs(charter)
-    expected_set = set(expected)
-    seen: set[str] = set()
-    unknown_refs: list[str] = []
-    for row in coverage:
-        ref = str(row.get("requirement_ref") or "")
-        if ref in seen:
-            errors.append(
-                f"requirement_coverage contains {ref!r} twice. Include it only once."
-            )
-        seen.add(ref)
-        if ref not in expected_set:
-            unknown_refs.append(ref)
-        for idx in row.get("evidence_indices") or []:
-            if not isinstance(idx, int) or idx < 0 or idx >= len(evidence):
-                if len(evidence) == 0:
-                    errors.append(
-                        f"{ref} references evidence[{idx}], but the evidence array is empty."
-                    )
-                else:
-                    errors.append(
-                        f"{ref} references evidence[{idx}], but the evidence array has "
-                        f"{len(evidence)} entries (valid indices: 0-{len(evidence) - 1})."
-                    )
-        if (
-            row.get("status") == "supported"
-            and ref.startswith("required_mechanisms[")
-            and not (row.get("evidence_indices") or [])
-        ):
-            # Source-dependent mechanism claims need evidence indices.
-            # Design/supplied constraints may be supported without citations.
-            errors.append(
-                f"{ref} is marked supported but has no evidence_indices. "
-                "Cite supporting evidence or revise the assessment."
-            )
-    if unknown_refs:
-        valid_list = ", ".join(expected)
-        for ref in unknown_refs:
-            errors.append(
-                f"Unknown requirement_ref {ref!r}. Valid references: {valid_list}."
-            )
-    missing = [ref for ref in expected if ref not in seen]
-    if missing:
-        errors.append("Missing requirement_coverage entries: " + ", ".join(missing) + ".")
-    status = str(args.get("status") or "")
-    if status == "ready":
-        by_ref = {str(r.get("requirement_ref")): r for r in coverage}
-        for ref in mandatory_requirement_refs(charter):
-            row = by_ref.get(ref)
-            if row is None or row.get("status") != "supported":
-                actual = "missing" if row is None else str(row.get("status"))
-                errors.append(
-                    f"Cannot report ready: {ref} is {actual}. Use existing supporting "
-                    "evidence if available, otherwise choose an incomplete status."
-                )
-        materials = args.get("materials") or []
-        if not any(m.get("role") == "primary" for m in materials):
-            errors.append(
-                "Cannot report ready: materials contains no entry with role='primary'. "
-                "Select an existing registered primary source or revise the status."
-            )
-    return errors
+    return _validate_v5_finish_semantics(
+        args,
+        planner_brief=planner_brief,
+        requirement_inventory=requirement_inventory,
+        policy_overrides=policy_overrides,
+        artifacts_enabled=artifacts_enabled,
+    )
+
 
 
 def verify_cross_run_sources_with_metadata(
@@ -671,7 +538,6 @@ def verify_cross_run_sources_with_metadata(
     campaign_id: str,
     campaigns_dir: Path,
     authorized_run_ids: set[str],
-    verify_v4_materials: bool = False,
     enforce_quote_length: bool = True,
 ) -> tuple[list[dict[str, Any]], list[str]]:
     """Resolve and verify cross-run source citations, returning host metadata + errors."""
@@ -742,49 +608,9 @@ def verify_cross_run_sources_with_metadata(
                         "sha256": record.get("sha256") or "",
                     }
                 )
-        if verify_v4_materials:
-            for index, item in enumerate(args.get("materials") or []):
-                if not isinstance(item, dict):
-                    errors.append(f"materials[{index}] must be an object.")
-                    continue
-                run_id = str(item.get("run_id") or "")
-                source_id = str(item.get("source_id") or "")
-                where = f"materials[{index}]"
-                if run_id not in authorized_run_ids:
-                    errors.append(
-                        f"{where}.run_id {run_id!r} does not identify a research run "
-                        "in this campaign."
-                    )
-                    continue
-                _record, _root, err = _resolve_source_record(
-                    catalog, campaign_id, run_id, source_id
-                )
-                if err:
-                    errors.append(
-                        f"{where} references {run_id}/{source_id}, which cannot be resolved "
-                        f"in this campaign ({err})."
-                    )
     finally:
         catalog.close()
     return verified_sources, errors
-
-
-def verify_cross_run_citations(
-    args: dict[str, Any],
-    *,
-    campaign_id: str,
-    campaigns_dir: Path,
-    authorized_run_ids: set[str],
-) -> list[str]:
-    """Resolve evidence and V4 materials against campaign-trusted source records."""
-    _verified, errors = verify_cross_run_sources_with_metadata(
-        args,
-        campaign_id=campaign_id,
-        campaigns_dir=campaigns_dir,
-        authorized_run_ids=authorized_run_ids,
-        verify_v4_materials=True,
-    )
-    return errors
 
 
 def _resolve_source_record(
@@ -899,11 +725,13 @@ def verify_cross_run_probes(
 
 
 def verify_campaign_output(output_path: Path, campaigns_dir: Path) -> list[str]:
-    """Offline re-verification of a saved supervisor campaign output JSON.
+    """Offline re-verification of a saved V5.1 campaign output JSON.
 
-    Dispatches by ``contract_version`` (never by field count) and rechecks
-    structural payload, cross-run citations, and cross-run probes against stored
-    snapshots in ``campaigns_dir``.
+    The saved result must carry the full upstream ``planner_brief``. The host regenerates
+    the canonical brief hash and the policy-enriched inventory from it; stored values are
+    accepted only when they match. It then checks the quality-review binding against the
+    exact finalized payload and brief, the structural payload, and every source and probe
+    reference against authorized campaign records.
     """
     try:
         doc = json.loads(Path(output_path).read_text(encoding="utf-8"))
@@ -929,46 +757,46 @@ def verify_campaign_output(output_path: Path, campaigns_dir: Path) -> list[str]:
     campaign_id = str(result.get("campaign_id") or doc.get("campaign_id") or "")
     if not campaign_id:
         return ["campaign output missing campaign_id"]
-    raw_version = result.get("contract_version") or doc.get("contract_version") or "v4"
+    raw_version = result.get("contract_version") or doc.get("contract_version")
+    if raw_version is None:
+        return ["campaign output has no contract_version; V5.1 output must declare '5.1'"]
     try:
-        norm_version = normalize_contract_version(str(raw_version))
+        normalize_contract_version(str(raw_version))
     except ValueError as exc:
         return [str(exc)]
-    mode = str(result.get("mode") or ("planner" if result.get("charter") else "legacy"))
-    charter = result.get("charter") if isinstance(result.get("charter"), dict) else None
 
-    if norm_version == "v5" and charter is not None:
-        recorded_sha = str(result.get("charter_sha256") or "")
-        expected_sha = canonical_charter_sha256(charter)
-        if recorded_sha and recorded_sha != expected_sha:
-            return [
-                f"charter_sha256 mismatch: recorded {recorded_sha[:12]} "
-                f"!= actual {expected_sha[:12]}"
-            ]
+    brief_raw = result.get("planner_brief")
+    if not isinstance(brief_raw, dict):
+        return ["campaign output has no planner_brief; the full upstream brief is required"]
+    try:
+        brief = validate_planner_brief(brief_raw)
+    except PlannerBriefError as exc:
+        return [f"planner_brief invalid: {message}" for message in exc.errors]
 
-    # Strip host-attached metadata keys before schema validation.
-    schema = finish_schema_for_mode(mode, contract_version=norm_version)
-    model_keys = set(schema["properties"].keys())
+    actual_sha = canonical_brief_sha256(brief)
+    recorded_sha = str(result.get("planner_brief_sha256") or "")
+    if recorded_sha != actual_sha:
+        return [
+            f"planner_brief_sha256 mismatch: recorded {recorded_sha[:12] or '<missing>'} "
+            f"!= actual {actual_sha[:12]}"
+        ]
+    inventory = build_requirement_inventory(brief)
+    if result.get("requirement_inventory") != inventory:
+        return ["requirement_inventory does not match the inventory regenerated from planner_brief"]
+
+    model_keys = set(finish_schema()["properties"].keys())
     payload = {k: v for k, v in result.items() if k in model_keys}
 
     binding = result.get("quality_review_binding")
-    if binding is not None:
-        binding_errors = verify_quality_review_binding(binding, payload)
-        if binding_errors:
-            return binding_errors
+    if binding is None:
+        return ["quality_review_binding is required for a V5.1 output"]
+    binding_errors = verify_quality_review_binding(binding, payload)
+    if binding_errors:
+        return binding_errors
+    if binding.get("planner_brief_sha256") != actual_sha:
+        return ["quality_review_binding was issued for a different planner_brief"]
 
-    inventory = (
-        result.get("requirement_inventory")
-        if isinstance(result.get("requirement_inventory"), list)
-        else None
-    )
-    errors = validate_finish_payload(
-        payload,
-        mode=mode,
-        charter=charter,
-        contract_version=norm_version,
-        requirement_inventory=inventory,
-    )
+    errors = validate_finish_payload(payload, planner_brief=brief, requirement_inventory=inventory)
     if errors:
         return errors
 
@@ -980,26 +808,37 @@ def verify_campaign_output(output_path: Path, campaigns_dir: Path) -> list[str]:
         authorized = {str(r["run_id"]) for r in rows}
     finally:
         catalog.close()
+    try:
+        return [*errors, *_verify_stored_citations(
+            payload, campaign_id, Path(campaigns_dir), authorized
+        )]
+    except (SourceError, ExecutionError, OSError, ValueError) as exc:
+        return [*errors, f"stored record verification failed: {exc}"]
 
-    # Check source citations (and V4 materials with run_id/source_id).
-    if payload.get("evidence") or (
-        norm_version != "v5" and payload.get("materials")
-    ):
+
+def _verify_stored_citations(
+    payload: dict[str, Any],
+    campaign_id: str,
+    campaigns_dir: Path,
+    authorized: set[str],
+) -> list[str]:
+    errors: list[str] = []
+    if payload.get("evidence"):
         _vs, cite_errs = verify_cross_run_sources_with_metadata(
             payload,
             campaign_id=campaign_id,
-            campaigns_dir=Path(campaigns_dir),
+            campaigns_dir=campaigns_dir,
             authorized_run_ids=authorized,
-            verify_v4_materials=(norm_version != "v5"),
-            enforce_quote_length=not is_v5_contract(norm_version),
+            enforce_quote_length=False,
         )
         errors.extend(cite_errs)
-    if is_v5_contract(norm_version) and payload.get("local_probes"):
+    if payload.get("local_probes"):
         _verified, probe_errs = verify_cross_run_probes(
             payload,
             campaign_id=campaign_id,
-            campaigns_dir=Path(campaigns_dir),
+            campaigns_dir=campaigns_dir,
             authorized_run_ids=authorized,
         )
         errors.extend(probe_errs)
     return errors
+
