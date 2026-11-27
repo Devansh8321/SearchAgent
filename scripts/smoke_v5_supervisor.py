@@ -49,6 +49,10 @@ def build_command(args: argparse.Namespace, *, python: str = sys.executable) -> 
         "--max-turns", str(args.max_turns),
         "--review-tail-turns", str(args.review_tail_turns),
     ]
+    for pattern in getattr(args, "block", None) or []:
+        cmd += ["--block", pattern]
+    if getattr(args, "no_campaign_history", False):
+        cmd.append("--no-campaign-history")
     if args.sandbox:
         cmd.append("--sandbox")
     return cmd
@@ -70,9 +74,20 @@ def main() -> None:
     parser.add_argument("--max-turns", type=int, default=24)
     parser.add_argument("--review-tail-turns", type=int, default=8)
     parser.add_argument("--sandbox", action="store_true")
+    parser.add_argument(
+        "--block", action="append", default=[], metavar="SUBSTRING",
+        help="source restriction forwarded to search-agent campaign (repeatable)",
+    )
+    parser.add_argument(
+        "--no-campaign-history", action="store_true",
+        help="withhold earlier same-brief campaigns from the model (host comparison and "
+             "this campaign's own summary are still recorded)",
+    )
     args = parser.parse_args()
     if not args.model:
         parser.error("--model or SEARCH_AGENT_MODEL is required")
+    if any(not item.strip() for item in args.block):
+        parser.error("--block requires a nonblank substring")
 
     cmd = build_command(args)
     env = dict(os.environ, PYTHONPATH=str(ROOT / "src"))

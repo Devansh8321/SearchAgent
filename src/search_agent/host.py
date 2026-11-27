@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import copy
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
@@ -18,7 +18,7 @@ from .planner import canonical_brief_sha256, validate_planner_brief
 from .probes import ExecutionError
 from .run_meta import CANONICAL_CONTRACT_VERSION, new_run_id
 from .sandbox import DEFAULT_IMAGE, Sandbox
-from .sources import SourceError
+from .sources import SourceError, normalize_blocked
 
 _log = logging.getLogger(__name__)
 
@@ -167,6 +167,9 @@ def make_conduct_research(
     target_image = str(target_env["base_image"])
     declared_tools = sorted(str(name) for name in (target_env.get("base_tools") or {}))
     kwargs = dict(research_kwargs or {})
+    # Source restrictions travel with research_kwargs["blocked"]; the same normalized list
+    # screens the inventory text the host builds for each research attempt.
+    blocked_parts = normalize_blocked(kwargs.get("blocked"))
     if "sandbox" in kwargs:
         raise ValueError(
             "pass use_sandbox=True to make_conduct_research; do not put sandbox in research_kwargs"
@@ -203,7 +206,7 @@ def make_conduct_research(
         if inventory_text is None:
             try:
                 inv = catalog.list_indexed_source_inventory(
-                    campaign_id, max_rows=20
+                    campaign_id, max_rows=20, blocked=blocked_parts
                 )
                 inventory_text = inv.get("text") or ""
             except Exception as exc:
@@ -325,10 +328,16 @@ def make_search_campaign_evidence_fn(
     campaigns_dir: Path,
     mode: EvidenceRetrievalMode | str | None = "lexical",
     embedder: Embedder | None = None,
+    blocked: Sequence[str] = (),
 ) -> SearchEvidenceFn:
-    """Read-only catalog search for supervisor ``search_campaign_evidence``."""
+    """Read-only catalog search for supervisor ``search_campaign_evidence``.
+
+    ``blocked`` withholds hits whose locator matches a source restriction (see
+    ``CampaignCatalog.search_evidence``).
+    """
     campaigns_dir = Path(campaigns_dir)
     resolved = resolve_evidence_retrieval(None if mode is None else str(mode))
+    parts = normalize_blocked(blocked)
 
     def search(query: str, top_k: int = 5) -> list[dict[str, Any]]:
         catalog = CampaignCatalog(campaigns_dir)
@@ -339,6 +348,7 @@ def make_search_campaign_evidence_fn(
                 top_k=top_k,
                 mode=resolved,
                 embedder=embedder,
+                blocked=parts,
             )
             results: list[dict[str, Any]] = []
             for hit in hits:
@@ -365,9 +375,11 @@ def make_get_research_record_fn(
     *,
     campaign_id: str,
     campaigns_dir: Path,
+    blocked: Sequence[str] = (),
 ) -> GetResearchRecordFn:
     """Read-only campaign-scoped exact lookup callback for ``get_research_record``."""
     campaigns_dir = Path(campaigns_dir)
+    parts = normalize_blocked(blocked)
 
     def get_record(
         run_id: str,
@@ -389,6 +401,7 @@ def make_get_research_record_fn(
                     segment_index=segment_index,
                     offset=offset,
                     max_chars=max_chars,
+                    blocked=parts,
                 )
                 return {"ok": True, "record": rec}
             except (SourceError, ExecutionError) as exc:
@@ -403,9 +416,11 @@ def make_list_research_records_fn(
     *,
     campaign_id: str,
     campaigns_dir: Path,
+    blocked: Sequence[str] = (),
 ) -> ListResearchRecordsFn:
     """Read-only campaign-scoped bounded discovery callback for ``list_research_records``."""
     campaigns_dir = Path(campaigns_dir)
+    parts = normalize_blocked(blocked)
 
     def list_records(
         *,
@@ -423,6 +438,7 @@ def make_list_research_records_fn(
                     record_type=record_type,
                     limit=limit,
                     offset=offset,
+                    blocked=parts,
                 )
                 return {"ok": True, **page}
             except (SourceError, ExecutionError) as exc:

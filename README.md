@@ -67,7 +67,7 @@ Verify the resulting campaign output offline:
   --campaigns-dir runs/smoke-v5/campaigns
 ```
 
-Repeated campaigns of the same planner brief should share one `--campaigns-dir`; earlier verified selections then appear as navigation context only, never as evidence. Flags, budgets, same-brief history and the target-image checks are in [docs/usage.md](docs/usage.md). The generic one-shot research command (`search-agent run`) and the condensed charter were retired in V5.1.
+Repeated campaigns of the same planner brief should share one `--campaigns-dir`; earlier verified selections then appear as navigation context only, never as evidence. Flags, budgets, same-brief history and the target-image checks are in [docs/usage.md](docs/usage.md). `--block SUBSTRING` (repeatable) restricts URL substrings on the supported search, fetch, evidence, record and history paths; enforcement is best-effort and is not a gateway. `--no-campaign-history` hides earlier campaigns from the model while still recording the comparison and this campaign's summary. The generic one-shot research command (`search-agent run`) and the condensed charter were retired in V5.1.
 
 ## Contract Versions
 

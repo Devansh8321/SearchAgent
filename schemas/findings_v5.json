@@ -65,7 +65,7 @@
         "directions": {
           "type": "array",
           "maxItems": 8,
-          "description": "Optional. Research directions this run examined, each with a disposition from this run's own view. Omit the array when there is nothing to report. Set reason only when a rejection or limitation was actually observed; otherwise omit it. Do not mark a direction rejected merely because it was not used. source_ids and execution_ids must be ones registered in this run.",
+          "description": "Optional. Research directions this run examined, each with a disposition from this run's own view. Omit the array when there is nothing to report. Set reason only when it records the concrete observed basis for a rejection, a substantive limitation, an unresolved condition or a supported applicability; otherwise omit it. Set applicability only from the observed basis; a missing applicability means unknown. Do not mark a direction rejected merely because it was not used. source_ids and execution_ids must be ones registered in this run.",
           "items": {
             "type": "object",
             "additionalProperties": false,
@@ -77,6 +77,11 @@
                 "enum": ["investigated", "selected", "rejected", "unresolved", "unknown"]
               },
               "reason": {"type": "string", "maxLength": 400},
+              "applicability": {
+                "type": "string",
+                "enum": ["supported", "incompatible", "unknown"],
+                "description": "Researcher's assessment of the candidate's applicability to the delegated investigation and unchanged planner requirements. supported requires a concrete observed basis; incompatible requires a substantive conflict; unknown means suitability was not established. Navigation metadata only, not a host proof of technical correctness, identity or novelty."
+              },
               "source_ids": {
                 "type": "array",
                 "maxItems": 8,

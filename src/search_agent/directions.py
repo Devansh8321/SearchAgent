@@ -15,6 +15,9 @@ from __future__ import annotations
 from typing import Any
 
 DIRECTION_DISPOSITIONS = ("investigated", "selected", "rejected", "unresolved", "unknown")
+# Researcher-reported applicability (V5.1 corrections Section 4). Navigation metadata only.
+# A missing or unrecognized value is not kept; downstream code reads it as unknown.
+DIRECTION_APPLICABILITY = ("supported", "incompatible", "unknown")
 MAX_DIRECTIONS = 8
 MAX_DIRECTION_CHARS = 200
 MAX_DIRECTION_REASON_CHARS = 400
@@ -41,6 +44,8 @@ def normalize_directions(raw: Any) -> list[dict[str, Any]]:
 
     Entries without a direction text or with an unknown disposition are dropped. An empty
     reason is omitted rather than filled in, so a missing reason stays unknown downstream.
+    Applicability is kept only when it is one of the recognized values; it is never inferred
+    from the disposition or from the reason text.
     """
     normalized: list[dict[str, Any]] = []
     for item in raw if isinstance(raw, list) else []:
@@ -54,6 +59,9 @@ def normalize_directions(raw: Any) -> list[dict[str, Any]]:
         reason = _text(item.get("reason"), MAX_DIRECTION_REASON_CHARS)
         if reason:
             entry["reason"] = reason
+        applicability = str(item.get("applicability") or "")
+        if applicability in DIRECTION_APPLICABILITY:
+            entry["applicability"] = applicability
         source_ids = _refs(item.get("source_ids"))
         if source_ids:
             entry["source_ids"] = source_ids

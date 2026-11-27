@@ -44,6 +44,7 @@ from .sources import (
     SourceStore,
     fetch_text,
     is_blocked,
+    normalize_blocked,
     read_source,
 )
 from .sources import search as search_sources
@@ -295,9 +296,14 @@ established and limitations as concise notes. This is planning metadata; it is
 guidance only and is not length-checked at submit.
 Optionally add directions (at most 8): each has direction (what you examined
 for this brief), disposition (investigated, selected, rejected, unresolved, or
-unknown) from your own view, and a reason only when you actually observed a
-rejection or limitation. Omit reason otherwise; never invent one. Do not mark a
-direction rejected merely because you did not use it. source_ids and
+unknown) from your own view, applicability (supported, incompatible, or unknown), and a
+reason only when you actually observed a rejection, a limitation, or the basis for supported
+applicability. Omit reason otherwise; never invent one. Investigating a candidate is not the
+same as its applicability: use supported only for a plausible qualifying material with a
+concrete observed basis, incompatible for an established substantive conflict, and unknown
+(or omit applicability) when suitability was not established. Do not infer rejection from
+nonselection or support from a source's existence, and do not mark a direction rejected
+merely because you did not use it. source_ids and
 execution_ids in a direction must be ones registered in this run. Directions
 are navigation metadata: they are not evidence and do not select materials.
 When several candidates were examined and their outcomes differ, give each
@@ -1080,6 +1086,8 @@ def research(
             "purpose='task_seed' is retired: V5.1 campaigns take the frozen upstream planner "
             "brief via run_supervisor; there is no seed-generation path"
         )
+    # Blank patterns would match every URL; normalize once for search, fetch, and evidence.
+    blocked = normalize_blocked(blocked)
     if purpose not in (None, "evidence_collection"):
         raise ValueError(f"unsupported purpose {purpose!r}; expected None or 'evidence_collection'")
     if purpose == "evidence_collection" and planner_brief is None:
@@ -1360,6 +1368,7 @@ def research(
                     exclude_run_id=active_run_id,
                     mode=evidence_mode,
                     embedder=active_embedder,
+                    blocked=blocked,
                 )
                 results = []
                 for hit in hits:
@@ -1528,6 +1537,9 @@ def research(
                 if is_blocked(url, blocked):
                     raise SourceError("this source is blocked for this run")
                 final_url, text = fetch(url, blocked)
+                # A redirect can land on a restricted locator even though the request did not.
+                if is_blocked(final_url, blocked):
+                    raise SourceError("this source is blocked for this run")
                 if refresh and url in fetched:
                     prior = fetched[url]
                     new_sha = hashlib.sha256(text.encode()).hexdigest()

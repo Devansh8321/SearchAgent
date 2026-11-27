@@ -10,6 +10,7 @@ kickoff rendering all run unmodified.
 from __future__ import annotations
 
 import copy
+import hashlib
 import importlib.util
 import json
 import sys
@@ -19,9 +20,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from search_agent import ResearchError
 from search_agent import __main__ as cli
+from search_agent import host as host_module
 from search_agent.campaign import CampaignCatalog
 from search_agent.history import build_same_brief_history, canonical_source_identity
+from search_agent.host import make_conduct_research
 from search_agent.planner import canonical_brief_sha256
 from tests.brief_fixtures import hq_dir, load_brief
 from tests.test_v5_quality_review import (  # noqa: F401  (fixture re-export)
@@ -88,7 +92,8 @@ def _attach_shared_run(campaigns_dir: Path, campaign_id: str) -> None:
         cat.attach_run(campaign_id, "run-v5-1")
 
 
-def _campaign_cli(monkeypatch, env, *, campaign_id, out_dir, campaigns_dir, script) -> int:
+def _campaign_cli(monkeypatch, env, *, campaign_id, out_dir, campaigns_dir, script,
+                  extra=()) -> int:
     env.scripts.append(script)
     argv = [
         "search-agent", "campaign",
@@ -100,6 +105,7 @@ def _campaign_cli(monkeypatch, env, *, campaign_id, out_dir, campaigns_dir, scri
         "--max-runs", "3",
         "--max-turns", "6",
         "--review-tail-turns", "4",
+        *extra,
     ]
     monkeypatch.setattr(sys, "argv", argv)
     with pytest.raises(SystemExit) as exc:
@@ -134,6 +140,58 @@ def _all_user_text(client: ScriptedClient) -> str:
             if message.get("role") == "user" and isinstance(message.get("content"), str):
                 parts.append(message["content"])
     return "\n".join(parts)
+
+
+@pytest.fixture()
+def conduct_spy(monkeypatch, cli_env):
+    """Records every factory call and every kickoff context the supervisor hands the host.
+
+    The research run itself is the fixture's recorded evidence; the factory arguments and the
+    kickoff contexts are the actual values the production CLI passes.
+    """
+    spy = SimpleNamespace(factory_kwargs=[], kickoffs=[])
+
+    def factory(**kwargs):
+        spy.factory_kwargs.append(kwargs)
+
+        def conduct(brief: str):
+            return cli_env.fixture.conduct(brief)
+
+        def set_kickoff_context(context):
+            spy.kickoffs.append(dict(context or {}))
+
+        conduct.set_kickoff_context = set_kickoff_context  # type: ignore[attr-defined]
+        return conduct
+
+    monkeypatch.setattr(cli, "make_conduct_research", factory)
+    return spy
+
+
+def _opening(client: ScriptedClient) -> dict:
+    """The supervisor's opening payload (the only user message carrying the brief)."""
+    for message in client.requests[0]["messages"]:
+        content = message.get("content")
+        if message.get("role") != "user" or not isinstance(content, str):
+            continue
+        try:
+            payload = json.loads(content)
+        except ValueError:
+            continue
+        if isinstance(payload, dict) and "requirement_inventory" in payload:
+            return payload
+    raise AssertionError("no opening payload was sent")
+
+
+def _review_block(client: ScriptedClient) -> str:
+    """The history block inside the quality-review turn ('' when none was sent)."""
+    text = _all_user_text(client)
+    if "SAME-BRIEF HISTORY CONTEXT" not in text:
+        return ""
+    return text.split("SAME-BRIEF HISTORY CONTEXT", 1)[1].split("SAVED CANDIDATE", 1)[0]
+
+
+def _saved_result(out_dir: Path, campaign_id: str) -> dict:
+    return json.loads((out_dir / f"{campaign_id}.json").read_text(encoding="utf-8"))["result"]
 
 
 def _recorded_status(campaigns_dir: Path, campaign_id: str) -> str:
@@ -285,3 +343,195 @@ def test_smoke_wrapper_forwards_one_shared_catalog_by_default(tmp_path):
 
     sandboxed = smoke.build_command(args(sandbox=True), python="py")
     assert sandboxed[-1] == "--sandbox"
+
+
+def test_opt_out_withholds_history_from_every_model_context_but_still_compares_and_persists(
+    monkeypatch, tmp_path, cli_env, conduct_spy
+):
+    campaigns_dir = tmp_path / "campaigns"
+    good = cli_env.fixture.good
+    assert _campaign_cli(
+        monkeypatch, cli_env, campaign_id="camp-v5", out_dir=tmp_path / "out-1",
+        campaigns_dir=campaigns_dir, script=_valid_script(good),
+    ) == 0
+
+    _attach_shared_run(campaigns_dir, "camp-2")
+    conduct_spy.kickoffs.clear()
+    assert _campaign_cli(
+        monkeypatch, cli_env, campaign_id="camp-2", out_dir=tmp_path / "out-2",
+        campaigns_dir=campaigns_dir, script=_valid_script(good),
+        extra=["--no-campaign-history"],
+    ) == 0
+    client = cli_env.clients[1]
+
+    # Researcher: the host receives no historical text for any attempt.
+    assert conduct_spy.kickoffs, "the supervisor never started a research run"
+    assert all(ctx.get("same_brief_history_text") is None for ctx in conduct_spy.kickoffs)
+    # Supervisor: no history key in the opening payload.
+    assert "same_brief_history" not in _opening(client)
+    # Quality review: no history block at all, and no historical identity or campaign ID.
+    assert _review_block(client) == ""
+    everything = _all_user_text(client)
+    for marker in ("SAME-BRIEF HISTORY", "Prior campaigns for this exact brief",
+                   SOURCE_IDENTITY):
+        assert marker not in everything
+
+    # Host-only comparison still includes the first campaign, and this campaign still persists.
+    saved = _saved_result(tmp_path / "out-2", "camp-2")
+    exposure = saved["same_brief_history"]
+    assert exposure["campaign_history_enabled"] is False
+    assert exposure["prior_campaign_ids"] == ["camp-v5"]
+    assert exposure["comparison_campaign_count"] == 1
+    assert exposure["comparison_ready_count"] == 1
+    assert exposure["prompt_contributing_campaign_ids"] == []
+    assert exposure["prompt_detail_campaign_ids"] == []
+    assert exposure["omitted_detail_count"] == 0
+    assert exposure["prompt_policy_omitted_count"] == 0
+    assert exposure["history_text_sha256"] == hashlib.sha256(b"").hexdigest()
+    assert saved["run_config"]["campaign_history_enabled"] is False
+    assert _recorded_status(campaigns_dir, "camp-2") == "ready"
+
+
+def test_third_default_campaign_loads_the_summary_recorded_under_opt_out(
+    monkeypatch, tmp_path, cli_env, conduct_spy
+):
+    campaigns_dir = tmp_path / "campaigns"
+    good = cli_env.fixture.good
+    assert _campaign_cli(
+        monkeypatch, cli_env, campaign_id="camp-v5", out_dir=tmp_path / "out-1",
+        campaigns_dir=campaigns_dir, script=_valid_script(good),
+    ) == 0
+    _attach_shared_run(campaigns_dir, "camp-2")
+    assert _campaign_cli(
+        monkeypatch, cli_env, campaign_id="camp-2", out_dir=tmp_path / "out-2",
+        campaigns_dir=campaigns_dir, script=_valid_script(good),
+        extra=["--no-campaign-history"],
+    ) == 0
+
+    _attach_shared_run(campaigns_dir, "camp-3")
+    assert _campaign_cli(
+        monkeypatch, cli_env, campaign_id="camp-3", out_dir=tmp_path / "out-3",
+        campaigns_dir=campaigns_dir, script=_valid_script(good),
+    ) == 0
+
+    # The default campaign sees both earlier campaigns, including the one run without history.
+    history = _history_text(cli_env.clients[2])
+    assert "(campaign camp-2)" in history
+    assert SOURCE_IDENTITY in history
+    saved = _saved_result(tmp_path / "out-3", "camp-3")["same_brief_history"]
+    assert saved["campaign_history_enabled"] is True
+    assert {"camp-v5", "camp-2"} <= set(saved["prompt_contributing_campaign_ids"])
+
+
+def test_block_reaches_the_research_factory_run_config_and_the_history_block(
+    monkeypatch, tmp_path, cli_env, conduct_spy
+):
+    campaigns_dir = tmp_path / "campaigns"
+    good = cli_env.fixture.good
+    assert _campaign_cli(
+        monkeypatch, cli_env, campaign_id="camp-v5", out_dir=tmp_path / "out-1",
+        campaigns_dir=campaigns_dir, script=_valid_script(good),
+    ) == 0
+
+    _attach_shared_run(campaigns_dir, "camp-2")
+    assert _campaign_cli(
+        monkeypatch, cli_env, campaign_id="camp-2", out_dir=tmp_path / "out-2",
+        campaigns_dir=campaigns_dir, script=_valid_script(good),
+        extra=["--block", "docs.example.org"],
+    ) == 0
+    client = cli_env.clients[1]
+
+    assert conduct_spy.factory_kwargs[-1]["research_kwargs"]["blocked"] == ["docs.example.org"]
+    saved = _saved_result(tmp_path / "out-2", "camp-2")
+    assert saved["run_config"]["blocked_patterns"] == ["docs.example.org"]
+
+    # The blocked identity never reaches the model; the comparison still counts camp-v5.
+    assert SOURCE_IDENTITY not in _history_text(client)
+    assert "omitted by source policy" in _history_text(client)
+    exposure = saved["same_brief_history"]
+    assert exposure["comparison_campaign_count"] == 1
+    assert exposure["prior_campaign_ids"] == ["camp-v5"]
+    assert exposure["prompt_policy_omitted_count"] >= 1
+    review = _review_block(client)
+    assert "omitted by source policy" in review and SOURCE_IDENTITY not in review
+
+
+def test_blank_block_pattern_is_refused_before_any_provider_call(
+    monkeypatch, tmp_path, cli_env
+):
+    argv = [
+        "search-agent", "campaign",
+        "--planner-brief", str(BRIEF_PATH),
+        "--campaign-id", "camp-x",
+        "--out", str(tmp_path / "out"),
+        "--model", "fake",
+        "--block", "   ",
+    ]
+    monkeypatch.setattr(sys, "argv", argv)
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 2
+    assert cli_env.clients == []  # no OpenAI client was constructed
+
+
+def test_host_hands_history_to_the_research_run_only_when_supplied(monkeypatch, tmp_path):
+    """Host-level check of the real conduct: what the research run is actually given."""
+    captured: list[dict] = []
+
+    def fake_research(brief, **kwargs):
+        captured.append({"brief": brief, **kwargs})
+        raise ResearchError("stop before any model call")
+
+    monkeypatch.setattr(host_module, "research", fake_research)
+    campaigns_dir = tmp_path / "campaigns"
+    campaigns_dir.mkdir()
+    conduct = make_conduct_research(
+        campaign_id="camp-2", campaigns_dir=campaigns_dir, runs_dir=tmp_path / "runs",
+        model="fake", client=None, planner_brief=VPP,
+        research_kwargs={"blocked": ["docs.example.org"], "max_turns": 3},
+    )
+    base = {"planner_brief_sha256": canonical_brief_sha256(VPP), "attempts_used": 0,
+            "attempts_max": 3, "prior_envelopes": [], "library_attached": True}
+
+    conduct.set_kickoff_context({**base, "same_brief_history_text": None})
+    conduct("Establish the mechanism.")
+    assert "SAME-BRIEF" not in str(captured[-1]["campaign_context"])
+    assert captured[-1]["blocked"] == ["docs.example.org"]
+
+    conduct.set_kickoff_context({**base, "same_brief_history_text":
+                                 "SAME-BRIEF HISTORY (navigation guidance only)."})
+    conduct("Establish the mechanism.")
+    assert "SAME-BRIEF HISTORY (navigation guidance only)." in str(
+        captured[-1]["campaign_context"])
+
+
+def test_smoke_wrapper_forwards_restrictions_and_the_history_opt_out(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "smoke_v5_supervisor", ROOT / "scripts" / "smoke_v5_supervisor.py"
+    )
+    smoke = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(smoke)
+
+    def args(**overrides):
+        base = dict(
+            planner_brief=BRIEF_PATH, campaign_id="vpp-1", model="m",
+            out=tmp_path / "smoke", campaigns_dir=None, max_runs=3, max_turns=24,
+            review_tail_turns=8, sandbox=False, block=[], no_campaign_history=False,
+        )
+        base.update(overrides)
+        return Namespace(**base)
+
+    default = smoke.build_command(args(), python="py")
+    assert "--block" not in default and "--no-campaign-history" not in default
+
+    forwarded = smoke.build_command(
+        args(block=["docs.example.org", "github.com/org/repo"], no_campaign_history=True),
+        python="py",
+    )
+    blocks = [forwarded[i + 1] for i, item in enumerate(forwarded) if item == "--block"]
+    assert blocks == ["docs.example.org", "github.com/org/repo"]
+    assert "--no-campaign-history" in forwarded
+    assert forwarded[forwarded.index("--campaigns-dir") + 1] == str(
+        (tmp_path / "smoke" / "campaigns").resolve()
+    )

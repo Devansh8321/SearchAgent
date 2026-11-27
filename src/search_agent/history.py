@@ -52,6 +52,13 @@ MAX_AGGREGATE_DIRECTIONS = 24
 MAX_DETAILED_CAMPAIGNS = 4
 MAX_OBSERVATION_LINES = 8
 MAX_HISTORY_TEXT_CHARS = 6_000
+MAX_DECISION_CHARS = 220
+MAX_TASK_CHARS = 160
+# Researcher-reported applicability (V5.1 corrections Section 4). Missing means unknown.
+APPLICABILITY_SUPPORTED = "supported"
+APPLICABILITY_INCOMPATIBLE = "incompatible"
+APPLICABILITY_UNKNOWN = "unknown"
+APPLICABILITY_VALUES = (APPLICABILITY_SUPPORTED, APPLICABILITY_INCOMPATIBLE, APPLICABILITY_UNKNOWN)
 OUTCOME_STATUSES = ("ready", "incomplete", "failed")
 
 # ``ref`` is deliberately not stripped: it can carry a branch or revision, and a meaningful
@@ -392,6 +399,7 @@ def _direction_entries(
                 "run_id": run_id,
                 "direction": item["direction"],
                 "researcher_disposition": item["disposition"],
+                "applicability": item.get("applicability") or APPLICABILITY_UNKNOWN,
                 "source_identities": identities,
                 "final_seed_relation": _final_seed_relation(identities, roles, accepted),
             }
@@ -513,9 +521,16 @@ def assess_diversity(
     - ``insufficient_alternatives_established``: every primary material is a known primary
       overlap and no qualifying alternative was recorded. Not a proof of scarcity.
 
-    A qualifying alternative is a direction with a source identity outside the prior primary
-    identities, a disposition of ``investigated`` or ``selected`` (not ``rejected``), and a
-    recorded reason. An unseen URL alone is never an alternative.
+    A qualifying alternative is a direction that all of these hold for:
+
+    - disposition ``investigated`` or ``selected`` (not ``rejected``, ``unresolved``, ``unknown``);
+    - researcher-reported applicability ``supported``; a missing or ``unknown`` applicability,
+      or ``incompatible``, never qualifies;
+    - a nonblank reason, which records the observed basis for the supported applicability;
+    - a resolved source identity outside the prior primary identities.
+
+    Reason text alone never qualifies: a source-free, unknown, incompatible or reason-only
+    direction is not an alternative, and an unseen URL alone is never an alternative either.
 
     Labels are evaluation metadata. They never gate readiness.
     """
@@ -562,9 +577,11 @@ def assess_diversity(
     alternatives = [
         item for item in summary.get("directions") or []
         if item.get("researcher_disposition") in ("investigated", "selected")
-        and "reason" in item
+        and item.get("applicability") == APPLICABILITY_SUPPORTED
+        and str(item.get("reason") or "").strip()
         and any(
-            identity not in prior_identities for identity in item.get("source_identities") or []
+            identity and identity not in prior_identities
+            for identity in item.get("source_identities") or []
         )
     ]
     base["materials"] = relations
@@ -631,15 +648,21 @@ def record_campaign_summary(
     return summary
 
 
-def _history_direction(item: dict[str, Any]) -> dict[str, Any]:
+def _history_direction(
+    item: dict[str, Any], *, investigation_index: int | None = None
+) -> dict[str, Any]:
     """Direction as shown to later campaigns: no run, source or execution IDs.
 
-    Historical IDs can never satisfy current evidence validation, so they are not carried into
-    history at all. Source identities stay in the stored summary and are not repeated per lead.
+    Source identities are kept, because grouping and source-policy screening need them. Only
+    canonical locators reach history, never citable source IDs. A missing applicability is
+    interpreted as ``unknown`` (V5.1 corrections Section 4.2).
     """
     entry: dict[str, Any] = {
         "direction": str(item.get("direction") or ""),
         "researcher_disposition": str(item.get("researcher_disposition") or ""),
+        "applicability": str(item.get("applicability") or APPLICABILITY_UNKNOWN),
+        "source_identities": [str(identity) for identity in item.get("source_identities") or []],
+        "investigation_index": investigation_index,
     }
     if item.get("reason"):
         entry["reason"] = str(item["reason"])
@@ -695,23 +718,79 @@ def _check_saved_output(row: dict[str, Any]) -> str:
     return ""
 
 
+def _history_material(item: dict[str, Any]) -> dict[str, Any]:
+    """A primary material as history keeps it: identities and the stated intended use."""
+    return {
+        "material_id": str(item.get("material_id") or ""),
+        "description": str(item.get("description") or ""),
+        "identities": [str(identity) for identity in item.get("identities") or []],
+        "identity_resolution": str(item.get("identity_resolution") or ""),
+        "intended_use": str(item.get("intended_use") or ""),
+    }
+
+
+def _history_investigation(item: dict[str, Any]) -> dict[str, Any]:
+    """One delegated investigation. Missing observations stay empty, never inferred."""
+    return {
+        "delegated_brief": str(item.get("delegated_brief") or ""),
+        "handoff_reported": bool(item.get("handoff_reported")),
+        "established": str(item.get("established") or ""),
+        "limitations": str(item.get("limitations") or ""),
+    }
+
+
 def _history_entry(row: dict[str, Any], summary: dict[str, Any]) -> dict[str, Any]:
+    """Projection of one digest-checked stored summary for history rendering.
+
+    Keeps the context a later supervisor needs and keeps its relationships: each direction is
+    tied to the investigation that produced it, and each observation keeps its own limitation.
+    Run and execution IDs are used only to make that tie and are not carried forward.
+    Nonready campaigns contribute draft candidates and leads only, never ``materials``.
+    """
     ready = row["status"] == "ready"
+    raw_investigations = [
+        item for item in summary.get("investigations") or [] if isinstance(item, dict)
+    ]
+    position = {
+        str(item.get("run_id") or ""): index for index, item in enumerate(raw_investigations)
+    }
+    directions = [
+        _history_direction(
+            item, investigation_index=position.get(str(item.get("run_id") or ""))
+        )
+        for item in summary.get("directions") or []
+        if isinstance(item, dict)
+    ]
     return {
         "campaign_id": row["campaign_id"],
         "status": row["status"],
         "summary_sha256": row["summary_sha256"],
-        "materials": summary.get("selected_primary_materials", []) if ready else [],
-        "directions": [
-            _history_direction(item)
-            for item in (summary.get("directions") or [])
+        "materials": [
+            _history_material(item)
+            for item in summary.get("selected_primary_materials") or []
+            if isinstance(item, dict)
+        ] if ready else [],
+        "draft_candidates": [] if ready else [
+            _history_material(item)
+            for item in summary.get("draft_candidates") or []
             if isinstance(item, dict)
         ],
-        "observations": [
-            {"text": str(item.get("established") or "")}
-            for item in (summary.get("investigations") or [])
-            if isinstance(item, dict) and item.get("established")
+        "background_materials": [
+            {
+                "material_id": str(item.get("material_id") or ""),
+                "description": str(item.get("description") or ""),
+                "identities": [str(identity) for identity in item.get("identities") or []],
+            }
+            for item in summary.get("background_materials") or []
+            if isinstance(item, dict)
+        ] if ready else [],
+        "blueprint_decisions": dict(summary.get("blueprint_decisions") or {}) if ready else {},
+        "decision_rationale": str(summary.get("decision_rationale") or "") if ready else "",
+        "open_gaps": [
+            dict(gap) for gap in summary.get("seed_open_gaps") or [] if isinstance(gap, dict)
         ],
+        "investigations": [_history_investigation(item) for item in raw_investigations],
+        "directions": directions,
     }
 
 
@@ -764,9 +843,10 @@ def _direction_group_key(
 ) -> tuple[Any, ...]:
     """Grouping key for consolidation. Only exact, conservatively equivalent records merge.
 
-    The key keeps candidate identity, disposition, reason (missing and explicit reasons stay
-    distinct) and final-seed relation. A source-free direction is scoped to its campaign and
-    position, so unknown candidates are never merged together just because they lack identity.
+    The key keeps candidate identity, disposition, applicability, reason (missing and explicit
+    reasons stay distinct) and final-seed relation. A source-free direction is scoped to its
+    campaign and position, so unknown candidates are never merged together just because they
+    lack identity.
     """
     identities = tuple(sorted(entry.get("source_identities") or []))
     text = " ".join(str(entry.get("direction") or "").lower().split())
@@ -778,6 +858,7 @@ def _direction_group_key(
         text,
         identities,
         entry.get("researcher_disposition"),
+        entry.get("applicability") or APPLICABILITY_UNKNOWN,
         reason,
         entry.get("final_seed_relation"),
         scope,
@@ -787,8 +868,8 @@ def _direction_group_key(
 def consolidate_directions(prior: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Group explored directions across campaigns without newest-wins.
 
-    Each group keeps its first-seen wording, every distinct disposition, reason and final-seed
-    relation (they are part of the key), and provenance: occurrence count, first and last
+    Each group keeps its first-seen wording, every distinct disposition, applicability, reason and
+    final-seed relation (they are part of the key), and provenance: occurrence count, first and last
     contributing campaign, and the campaigns involved. Counts are research-activity signals,
     never votes. Ordering follows the oldest-first campaign order, so output is deterministic.
     """
@@ -805,6 +886,7 @@ def consolidate_directions(prior: list[dict[str, Any]]) -> list[dict[str, Any]]:
                     "direction": str(item.get("direction") or ""),
                     "source_identities": list(item.get("source_identities") or []),
                     "researcher_disposition": item.get("researcher_disposition"),
+                    "applicability": item.get("applicability") or APPLICABILITY_UNKNOWN,
                     "final_seed_relation": item.get("final_seed_relation"),
                     "occurrences": 0,
                     "campaign_ids": [],
@@ -854,20 +936,33 @@ _NONE_TEXT = (
     "SAME-BRIEF HISTORY: none. No prior campaign exists for this exact brief, so no "
     "primary selections or directions are recorded."
 )
-# Per-section character budgets. They sum below MAX_HISTORY_TEXT_CHARS with the header, so no
-# section can starve another, and the text never cuts through a line.
+# Per-section character budgets. They sum well below MAX_HISTORY_TEXT_CHARS together with the
+# header, so no section starves another. Sections are added whole or omitted with a counted note.
 _SECTION_BUDGETS: dict[str, int] = {
-    "detail": 1_100,
-    "identities": 1_200,
-    "directions": 2_000,
-    "nonready": 300,
-    "observations": 800,
+    "selected": 900,
+    "decisions": 500,
+    "investigations": 1_100,
+    "directions": 800,
+    "identities": 400,
+    "nonready": 500,
+    "background": 200,
+    "gaps": 300,
 }
+# When the assembled text still exceeds the bound, the lowest-priority sections are dropped
+# whole and counted, so every omission stays truthful. The first entry goes first.
+_PRIORITY_DROP_ORDER = (
+    "gaps", "background", "nonready", "identities", "directions", "decisions", "investigations",
+    "selected",
+)
 _OMISSION_RESERVE = 130
+_DECISION_ORDER = (
+    "difficulty_crux", "material_rationale", "initial_state", "professional_goal",
+    "deliverables", "acceptance_evidence",
+)
 
 
 class _Section:
-    """Lines of one prompt section, added whole or omitted with a counted note."""
+    """Lines of one prompt section. Each line is added whole, or counted as omitted."""
 
     def __init__(self, key: str, title: str) -> None:
         self.key = key
@@ -889,16 +984,59 @@ class _Section:
                 self.campaign_ids.append(str(campaign_id))
         return True
 
+    def skip(self, count: int = 1) -> None:
+        """Count records that were not shown because of a cap or a withheld record."""
+        if count > 0:
+            self.omitted += count
+
+    def drop(self) -> None:
+        """Remove the whole section. Its records count as omitted and it exposes no campaign."""
+        self.omitted += len(self.lines)
+        self.lines = []
+        self.campaign_ids = []
+        self.dropped = True
+
+    dropped: bool = False
+
     def render(self) -> str:
-        if not self.lines:
+        if not self.lines and not self.omitted:
             return ""
         out = [self.title, *self.lines]
         if self.omitted:
-            out.append(
-                f"(+{self.omitted} more not shown here; the cumulative comparison covers every "
-                "eligible campaign, and only these lines are shown)"
-            )
+            out.append(f"(+{self.omitted} more not shown here)")
         return "\n".join(out)
+
+
+def _touches_blocked(entry: dict[str, Any], policy: _PolicyFilter) -> bool:
+    """True when any identity linked to this campaign is blocked.
+
+    Its free-text observations and blueprint decisions have no reliable per-record source
+    linkage, so they are withheld rather than screened by guesswork.
+    """
+    if not policy.blocked:
+        return False
+    identities: list[str] = []
+    for key in ("materials", "draft_candidates", "background_materials"):
+        for material in entry.get(key) or []:
+            if isinstance(material, dict):
+                identities.extend(material.get("identities") or [])
+    for item in entry.get("directions") or []:
+        if isinstance(item, dict):
+            identities.extend(item.get("source_identities") or [])
+    return any(is_blocked(str(identity), policy.blocked) for identity in identities)
+
+
+def _candidate_line(item: dict[str, Any]) -> str:
+    identities = [str(identity) for identity in item.get("source_identities") or []]
+    parts = [
+        f"    candidate: {_clip(item.get('direction'), MAX_DESCRIPTION_CHARS)}",
+        f"disposition: {item.get('researcher_disposition') or 'unknown'}",
+        f"applicability: {item.get('applicability') or APPLICABILITY_UNKNOWN}",
+        "case identity: " + (", ".join(identities[:2]) if identities else "none recorded"),
+    ]
+    if item.get("reason"):
+        parts.append(f"reason: {_clip(item['reason'], MAX_RATIONALE_CHARS)}")
+    return " | ".join(parts)
 
 
 def render_same_brief_history(
@@ -908,17 +1046,18 @@ def render_same_brief_history(
 ) -> dict[str, Any]:
     """Model-facing history with deterministic section budgets and exposure accounting.
 
-    Ready campaigns contribute verified primary selections. Every campaign contributes its
-    researcher directions as leads; nonready campaigns are labelled as establishing nothing.
-    Sections are added whole or omitted with a counted note, never cut mid-line. The returned
-    metadata records which campaigns actually appear in the text, separately from the aggregate
-    scope (all eligible campaigns), so exposure is not overstated.
+    Ready campaigns contribute verified primary selections with their intended use, concrete
+    blueprint decisions and background references. Investigations keep their observation and
+    limitation together, with their candidate directions nested beneath. Nonready campaigns are
+    labelled as establishing nothing and contribute draft candidates as leads only.
 
-    ``blocked`` lists source-policy substrings (the same contract as the run's ``blocked``
-    list). A prompt-visible lead whose text or identity matches is omitted and counted as a
-    policy omission. Policy denial is not evidence of technical unsuitability, so the prompt
-    says so. The comparison view is not filtered: policy governs what is shown, not what is
-    counted. Production campaigns pass no list today; see docs/usage.md.
+    ``blocked`` lists source-policy substrings, matched like the run's ``blocked`` list. A
+    prompt-visible record whose text or identity matches is omitted and counted as a policy
+    omission. A campaign whose linked identity is blocked has its free text withheld. The
+    comparison view is not filtered: policy governs exposure, not what is counted.
+
+    Every cap or budget omission is counted, and exposure metadata describes only lines that
+    were actually retained in the returned text.
     """
     policy = _PolicyFilter(blocked)
     prior = list((history or {}).get("prior_campaigns") or [])
@@ -946,34 +1085,167 @@ def render_same_brief_history(
         "" if ready else "No verified prior selections: no earlier campaign is ready.",
     ]).rstrip()
 
-    detail = _Section("detail", (
-        "Earlier selected primary materials from verified ready campaigns (seek complementary "
-        "alternatives where the brief allows; re-establish anything you use under this "
-        "campaign's own rules):"
-    ))
-    detail_ids: list[str] = []
-    for entry in ready[-MAX_DETAILED_CAMPAIGNS:]:
-        campaign_id = entry.get("campaign_id")
-        shown_any = False
-        for material in entry.get("materials") or []:
-            material_ids = [str(i) for i in material.get("identities") or []]
-            if not policy.allowed(material.get("description"), *material_ids):
-                continue
-            identities = ", ".join(material_ids) or "no source identity"
-            line = (
-                f"    {material.get('material_id')} (campaign {campaign_id}): "
-                f"{_clip(material.get('description'), MAX_DESCRIPTION_CHARS)} [{identities}]"
-            )
-            if detail.add(line, campaigns=(campaign_id,)):
-                shown_any = True
-        if shown_any and campaign_id not in detail_ids:
-            detail_ids.append(str(campaign_id))
-
-    view = build_cumulative_view(prior)
-    identities = _Section(
-        "identities",
-        "Already-selected source identities (deprioritize, do not treat as established):",
+    detailed_ready = ready[-MAX_DETAILED_CAMPAIGNS:]
+    older_ready = ready[:-MAX_DETAILED_CAMPAIGNS] if len(ready) > MAX_DETAILED_CAMPAIGNS else []
+    detailed_nonready = nonready[-MAX_DETAILED_CAMPAIGNS:]
+    older_nonready = (
+        nonready[:-MAX_DETAILED_CAMPAIGNS] if len(nonready) > MAX_DETAILED_CAMPAIGNS else []
     )
+    detailed_any = prior[-MAX_DETAILED_CAMPAIGNS:]
+    older_any = (
+        prior[:-MAX_DETAILED_CAMPAIGNS] if len(prior) > MAX_DETAILED_CAMPAIGNS else []
+    )
+
+    selected = _Section("selected", (
+        "Selected primary materials from verified ready campaigns (earlier design choices; "
+        "seek complementary alternatives where the brief allows; re-establish anything you use):"
+    ))
+    decisions = _Section("decisions", (
+        "Concrete blueprint decisions from those campaigns (reference only; the Planner brief "
+        "governs fixed requirements):"
+    ))
+    investigations = _Section("investigations", (
+        "Earlier investigations (historical leads, not evidence; each limitation applies to its "
+        "observation):"
+    ))
+    directions = _Section("directions", (
+        "Explored directions across campaigns (leads only; the disposition and applicability are "
+        "what that researcher reported; unknown means not established):"
+    ))
+    identities = _Section("identities", (
+        "Already-selected source identities (deprioritize, do not treat as established):"
+    ))
+    nonready_section = _Section("nonready", (
+        "Nonready earlier campaigns (incomplete or failed; they established no accepted "
+        "selection; use their leads only with fresh verification):"
+    ))
+    background = _Section("background", (
+        "Background references from ready campaigns (context only; never a primary-case signal):"
+    ))
+    gaps = _Section("gaps", (
+        "Unresolved opportunities recorded by earlier campaigns (not new Planner requirements):"
+    ))
+
+    # Selected materials, blueprint decisions and background, for the most recent ready campaigns.
+    selected.skip(sum(len(e.get("materials") or []) for e in older_ready))
+    decisions.skip(sum(1 for e in older_ready if e.get("blueprint_decisions")))
+    background.skip(sum(len(e.get("background_materials") or []) for e in older_ready))
+    for entry in detailed_ready:
+        campaign_id = entry.get("campaign_id")
+        unsafe = _touches_blocked(entry, policy)
+        for material in entry.get("materials") or []:
+            identities_for = [str(i) for i in material.get("identities") or []]
+            contribution = str(material.get("intended_use") or "")
+            if not policy.allowed(material.get("description"), contribution, *identities_for):
+                continue
+            parts = [
+                f"    {material.get('material_id')} (campaign {campaign_id}): "
+                f"{_clip(material.get('description'), MAX_DESCRIPTION_CHARS)}"
+            ]
+            if contribution:
+                parts.append(f"contribution: {_clip(contribution, MAX_RATIONALE_CHARS)}")
+            parts.append(
+                "case identity: "
+                + (", ".join(identities_for) if identities_for
+                   else "unresolved (no designated primary source)")
+            )
+            selected.add(" | ".join(parts), campaigns=(campaign_id,))
+        fields = [
+            (name, entry.get("blueprint_decisions", {}).get(name))
+            for name in _DECISION_ORDER
+            if (entry.get("blueprint_decisions") or {}).get(name)
+        ]
+        if entry.get("decision_rationale"):
+            fields.append(("rationale", entry["decision_rationale"]))
+        if unsafe:
+            policy.withhold(len(fields))
+        else:
+            for name, value in fields:
+                text = "; ".join(str(v) for v in value) if isinstance(value, list) else str(value)
+                if not policy.allowed(text):
+                    continue
+                decisions.add(
+                    f"    {campaign_id} {name}: {_clip(text, MAX_DECISION_CHARS)}",
+                    campaigns=(campaign_id,),
+                )
+        for material in entry.get("background_materials") or []:
+            identities_for = [str(i) for i in material.get("identities") or []]
+            if not policy.allowed(material.get("description"), *identities_for):
+                continue
+            background.add(
+                f"- {campaign_id}: {_clip(material.get('description'), MAX_DESCRIPTION_CHARS)} "
+                f"[{', '.join(identities_for) or 'no source identity'}]",
+                campaigns=(campaign_id,),
+            )
+
+    # Investigations, oldest first, keeping the most recent observations within the cap.
+    records: list[tuple[Any, dict[str, Any], list[dict[str, Any]]]] = []
+    for entry in prior:
+        campaign_id = entry.get("campaign_id")
+        if _touches_blocked(entry, policy):
+            if any(inv.get("established") or inv.get("limitations")
+                   for inv in entry.get("investigations") or [] if isinstance(inv, dict)):
+                policy.withhold(1)
+            continue
+        by_index: dict[int, list[dict[str, Any]]] = {}
+        for item in entry.get("directions") or []:
+            index = item.get("investigation_index") if isinstance(item, dict) else None
+            if isinstance(index, int):
+                by_index.setdefault(index, []).append(item)
+        for index, inv in enumerate(entry.get("investigations") or []):
+            if not isinstance(inv, dict) or not inv.get("handoff_reported"):
+                continue
+            if not (inv.get("established") or inv.get("limitations")):
+                continue
+            records.append((campaign_id, inv, by_index.get(index, [])))
+    investigations.skip(max(0, len(records) - MAX_OBSERVATION_LINES))
+    for campaign_id, inv, candidates in records[-MAX_OBSERVATION_LINES:]:
+        if not policy.allowed(inv.get("delegated_brief"), inv.get("established"),
+                              inv.get("limitations")):
+            continue
+        parts = []
+        if inv.get("delegated_brief"):
+            parts.append(f"task: {_clip(inv['delegated_brief'], MAX_TASK_CHARS)}")
+        if inv.get("established"):
+            parts.append(f"observation: {_clip(inv['established'], MAX_OBSERVATION_CHARS)}")
+        if inv.get("limitations"):
+            parts.append(f"limitation: {_clip(inv['limitations'], MAX_OBSERVATION_CHARS)}")
+        if not investigations.add(f"- [{campaign_id}] " + " | ".join(parts),
+                                  campaigns=(campaign_id,)):
+            investigations.skip(len(candidates))
+            continue
+        for candidate in candidates:
+            identities_for = [str(i) for i in candidate.get("source_identities") or []]
+            if not policy.allowed(candidate.get("direction"), candidate.get("reason"),
+                                  *identities_for):
+                continue
+            investigations.add(_candidate_line(candidate), campaigns=(campaign_id,))
+
+    # Consolidated directions across every eligible campaign, capped and counted.
+    view = build_cumulative_view(prior)
+    directions.skip(max(0, len(view["explored_directions"]) - MAX_AGGREGATE_DIRECTIONS))
+    for item in view["explored_directions"][:MAX_AGGREGATE_DIRECTIONS]:
+        identities_for = [str(i) for i in item.get("source_identities") or []]
+        if not policy.allowed(item.get("direction"), item.get("reason"), *identities_for):
+            continue
+        ids = [str(cid) for cid in item.get("campaign_ids") or []]
+        where = ", ".join(ids[:3]) + (f", +{len(ids) - 3} more" if len(ids) > 3 else "")
+        line = (
+            f"- [{where}; {item.get('occurrences')} occurrence(s)] "
+            f"{_clip(item.get('direction'), MAX_DESCRIPTION_CHARS)}"
+            f" | disposition: {item.get('researcher_disposition')}"
+            f" | applicability: {item.get('applicability') or APPLICABILITY_UNKNOWN}"
+        )
+        if item.get("reason"):
+            line += f" | reason: {_clip(item['reason'], MAX_RATIONALE_CHARS)}"
+        if item.get("final_seed_relation"):
+            line += f" | earlier final seed: {item['final_seed_relation']}"
+        if identities_for:
+            line += f" | case identity: {', '.join(identities_for[:2])}"
+        directions.add(line, campaigns=ids)
+
+    # Already-selected identities across ready campaigns, capped and counted.
+    identities.skip(max(0, len(view["selected_identities"]) - MAX_AGGREGATE_IDENTITIES))
     for record in view["selected_identities"][:MAX_AGGREGATE_IDENTITIES]:
         if not policy.allowed(record["identity"]):
             continue
@@ -982,79 +1254,96 @@ def render_same_brief_history(
             campaigns=record["campaign_ids"],
         )
 
-    directions = _Section("directions", (
-        "Explored directions (leads only; the disposition is what that earlier researcher "
-        "recorded; no reason means none was recorded):"
-    ))
-    for item in view["explored_directions"][:MAX_AGGREGATE_DIRECTIONS]:
-        if not policy.allowed(item.get("direction"), item.get("reason")):
-            continue
-        ids = [str(cid) for cid in item.get("campaign_ids") or []]
-        where = ", ".join(ids[:3]) + (f", +{len(ids) - 3} more" if len(ids) > 3 else "")
-        line = (
-            f"- [{where}; {item.get('occurrences')} occurrence(s)] "
-            f"{_clip(item.get('direction'), MAX_DESCRIPTION_CHARS)}"
-            f" | disposition: {item.get('researcher_disposition')}"
-        )
-        if item.get("reason"):
-            line += f" | reason: {_clip(item['reason'], MAX_RATIONALE_CHARS)}"
-        if item.get("final_seed_relation"):
-            line += f" | earlier final seed: {item['final_seed_relation']}"
-        directions.add(line, campaigns=ids)
-
-    nonready_section = _Section("nonready", (
-        "Nonready earlier campaigns (incomplete or failed; they established no accepted "
-        "selection; use their leads only with fresh verification):"
-    ))
+    # Nonready campaigns: every one is listed by status; draft candidates only for recent ones.
+    for entry in older_nonready:
+        nonready_section.skip(len(entry.get("draft_candidates") or []))
     for entry in nonready:
-        nonready_section.add(
-            f"- {entry.get('campaign_id')} ({entry.get('status')})",
-            campaigns=(entry.get("campaign_id"),),
-        )
-
-    observations_section = _Section("observations", (
-        "Earlier observations (historical leads, not evidence):"
-    ))
-    observation_rows = [
-        (entry.get("campaign_id"), item.get("text"))
-        for entry in prior
-        for item in (entry.get("observations") or [])
-        if isinstance(item, dict) and item.get("text")
-    ]
-    for campaign_id, text in observation_rows[-MAX_OBSERVATION_LINES:]:
-        if not policy.allowed(text):
+        campaign_id = entry.get("campaign_id")
+        nonready_section.add(f"- {campaign_id} ({entry.get('status')})", campaigns=(campaign_id,))
+        if not any(entry is recent for recent in detailed_nonready):
             continue
-        observations_section.add(
-            f"- [{campaign_id}] {_clip(text, MAX_OBSERVATION_CHARS)}", campaigns=(campaign_id,)
-        )
+        for material in entry.get("draft_candidates") or []:
+            identities_for = [str(i) for i in material.get("identities") or []]
+            contribution = str(material.get("intended_use") or "")
+            if not policy.allowed(material.get("description"), contribution, *identities_for):
+                continue
+            parts = [
+                "    draft candidate, unverified lead: "
+                f"{material.get('material_id')} "
+                f"{_clip(material.get('description'), MAX_DESCRIPTION_CHARS)}"
+            ]
+            parts.append(
+                "case identity: "
+                + (", ".join(identities_for) if identities_for else "unresolved")
+            )
+            if contribution:
+                parts.append(f"contribution: {_clip(contribution, MAX_RATIONALE_CHARS)}")
+            nonready_section.add(" | ".join(parts), campaigns=(campaign_id,))
 
-    sections = [detail, identities, directions, nonready_section, observations_section]
-    body = [section.render() for section in sections]
+    # Open gaps for the most recent campaigns of any status. Not Planner requirements.
+    for entry in older_any:
+        gaps.skip(len(entry.get("open_gaps") or []))
+    for entry in detailed_any:
+        campaign_id = entry.get("campaign_id")
+        if _touches_blocked(entry, policy):
+            policy.withhold(len(entry.get("open_gaps") or []))
+            continue
+        for gap in entry.get("open_gaps") or []:
+            text = str(gap.get("gap") or "")
+            reason = str(gap.get("reason") or "")
+            if not policy.allowed(text, reason):
+                continue
+            label = "blocking" if gap.get("blocking") else "non-blocking"
+            line = f"- [{campaign_id}] {_clip(text, MAX_DESCRIPTION_CHARS)} ({label})"
+            if reason:
+                line += f" | reason: {_clip(reason, MAX_RATIONALE_CHARS)}"
+            gaps.add(line, campaigns=(campaign_id,))
+
+    sections = [selected, decisions, investigations, directions, identities,
+                nonready_section, background, gaps]
     policy_line = ""
     if policy.omitted:
         policy_line = (
             f"Leads omitted by source policy: {policy.omitted}. A policy omission says nothing "
             "about technical suitability."
         )
-    text = "\n".join(part for part in [header, policy_line, *body] if part)
-    if len(text) > MAX_HISTORY_TEXT_CHARS:  # Defensive: budgets are sized to prevent this.
-        text = "\n".join(text.splitlines()[:-1])
+
+    def assemble() -> str:
+        body = [section.render() for section in sections]
+        return "\n".join(part for part in [header, policy_line, *body] if part)
+
+    text = assemble()
+    for key in _PRIORITY_DROP_ORDER:
+        if len(text) <= MAX_HISTORY_TEXT_CHARS:
+            break
+        next(section for section in sections if section.key == key).drop()
+        text = assemble()
+
     contributors: list[str] = []
     for section in sections:
         for campaign_id in section.campaign_ids:
             if campaign_id not in contributors:
                 contributors.append(campaign_id)
     omitted = {section.key: section.omitted for section in sections if section.omitted}
-    return _rendered(text, snapshot, detail_ids=detail_ids, contributors=contributors,
-                     omitted=omitted, eligible=len(prior), policy_omitted=policy.omitted)
+    return _rendered(text, snapshot, detail_ids=list(selected.campaign_ids),
+                     contributors=contributors, omitted=omitted, eligible=len(prior),
+                     policy_omitted=policy.omitted)
 
 
 class _PolicyFilter:
-    """Prompt-only source-policy screen for history leads (spec section 9.4)."""
+    """Prompt-only source-policy screen for history records (spec section 9.4).
+
+    Matching uses the run's own ``is_blocked`` contract, so the same substring list means the
+    same thing for research runs and for historical context.
+    """
 
     def __init__(self, blocked: Sequence[str]) -> None:
         self._blocked = [str(part) for part in blocked if str(part)]
         self.omitted = 0
+
+    @property
+    def blocked(self) -> list[str]:
+        return list(self._blocked)
 
     def allowed(self, *texts: object) -> bool:
         if not self._blocked:
@@ -1063,6 +1352,11 @@ class _PolicyFilter:
             self.omitted += 1
             return False
         return True
+
+    def withhold(self, count: int = 1) -> None:
+        """Count records withheld as a whole, because their linkage is blocked."""
+        if count > 0:
+            self.omitted += count
 
 
 def _rendered(
@@ -1090,3 +1384,49 @@ def _rendered(
 def format_same_brief_history(history: dict[str, Any] | None) -> str:
     """Prompt text only. See ``render_same_brief_history`` for exposure metadata."""
     return str(render_same_brief_history(history)["text"])
+
+
+_EXPOSURE_KEYS = (
+    "text", "text_sha256", "prompt_aggregate_scope", "prompt_detail_campaign_ids",
+    "prompt_contributing_campaign_ids", "omitted_detail_count", "omitted_by_section",
+    "prompt_policy_omitted_count",
+)
+
+
+def model_exposure(rendered: dict[str, Any], *, enabled: bool) -> dict[str, Any]:
+    """What the model actually receives from a rendered same-brief history.
+
+    ``enabled`` is the campaign's ``campaign_history_enabled`` setting. When disabled the model
+    receives no historical text: the block is omitted, every ID and count is empty or zero, and
+    the digest is the digest of the empty string. The host comparison fields in ``rendered`` are
+    untouched; they describe what the host compared, not what the model saw.
+
+    ``exposed`` is true only when historical information reaches the model: a retained
+    contributor, a retained detail, or an omission the model is told about. A first campaign
+    with no history, whose text is the fixed none line, is not exposed.
+    """
+    if not enabled:
+        text = ""
+        return {
+            "campaign_history_enabled": False,
+            "exposed": False,
+            "text": text,
+            "text_sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "prompt_aggregate_scope": "not supplied: campaign history disabled for this campaign",
+            "prompt_detail_campaign_ids": [],
+            "prompt_contributing_campaign_ids": [],
+            "omitted_detail_count": 0,
+            "omitted_by_section": {},
+            "prompt_policy_omitted_count": 0,
+        }
+    exposed = bool(
+        rendered.get("prompt_contributing_campaign_ids")
+        or rendered.get("prompt_detail_campaign_ids")
+        or rendered.get("prompt_policy_omitted_count")
+        or rendered.get("omitted_by_section")
+    )
+    return {
+        "campaign_history_enabled": True,
+        "exposed": exposed,
+        **{key: rendered[key] for key in _EXPOSURE_KEYS},
+    }

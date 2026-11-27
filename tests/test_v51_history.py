@@ -562,7 +562,8 @@ def test_history_text_labels_nonready_leads_and_shows_reasons_only_when_recorded
     assert "No verified prior selections" in text
     assert "Nonready earlier campaigns" in text and "c1 (incomplete)" in text
     assert "unfinished lead | disposition: unresolved" in text
-    assert "dead end | disposition: rejected | reason: license forbids reuse" in text
+    assert ("dead end | disposition: rejected | applicability: unknown | "
+            "reason: license forbids reuse") in text
     assert "unfinished lead | disposition: unresolved | reason" not in text
     # Historical execution and source IDs never reach the prompt text.
     assert "exec_000007" not in text and "src_000001" not in text
@@ -587,9 +588,13 @@ def test_history_carries_no_run_source_or_execution_ids(tmp_path):
     dumped = json.dumps(history)
     assert "exec_000009" not in dumped
     assert "src_000001" not in dumped and "run-c1" not in dumped
+    # Identities stay with the direction for grouping and screening; applicability defaults to
+    # unknown; the investigation link is positional and carries no run ID.
     assert history["prior_campaigns"][0]["directions"] == [
         {"direction": "lead", "researcher_disposition": "investigated",
-         "final_seed_relation": "primary"}
+         "applicability": "unknown",
+         "source_identities": ["https://github.com/org/repo/issues/42"],
+         "investigation_index": 0, "final_seed_relation": "primary"}
     ]
 
 
@@ -610,12 +615,19 @@ def test_history_text_consolidates_directions_without_newest_wins(tmp_path):
                                     verified=False)
         history = build_same_brief_history(cat, brief_sha256=brief_sha, exclude_campaign_id="c3")
     text = format_same_brief_history(history)
-    lead_lines = [line for line in text.splitlines() if "Same Lead" in line]
+    # Each campaign's candidate also appears nested under its investigation. Only the
+    # consolidated lines (which start with "- [") are the cumulative view being checked here.
+    lead_lines = [
+        line for line in text.splitlines() if line.startswith("- [") and "Same Lead" in line
+    ]
     # Source-free leads are never merged across campaigns, so each campaign keeps its own line.
     assert len(lead_lines) == 3
-    assert "[c1; 1 occurrence(s)] Same Lead | disposition: investigated" in text
-    assert "[c2; 1 occurrence(s)] Same Lead | disposition: rejected" in text
-    assert "[c4; 1 occurrence(s)] Same Lead | disposition: rejected" in text
+    assert ("[c1; 1 occurrence(s)] Same Lead | disposition: investigated | "
+            "applicability: unknown") in text
+    assert ("[c2; 1 occurrence(s)] Same Lead | disposition: rejected | "
+            "applicability: unknown") in text
+    assert ("[c4; 1 occurrence(s)] Same Lead | disposition: rejected | "
+            "applicability: unknown") in text
 
 
 def test_supervisor_kickoff_receives_the_same_brief_history(tmp_path, vpp_campaign):  # noqa: F811
@@ -653,9 +665,8 @@ def test_supervisor_kickoff_receives_the_same_brief_history(tmp_path, vpp_campai
     )
     opening = json.loads(_user_texts(out)[0])
     assert "Upstream reproduction case" in opening["same_brief_history"]
-    assert "prior lead | disposition: rejected | reason: version mismatch" in (
-        opening["same_brief_history"]
-    )
+    lead = "prior lead | disposition: rejected | applicability: unknown | reason: version mismatch"
+    assert lead in opening["same_brief_history"]
     assert out["result"]["same_brief_history"]["prior_campaign_ids"] == ["camp-old"]
 
 
@@ -778,11 +789,76 @@ def test_diversity_reused_when_a_qualifying_alternative_was_investigated(tmp_pat
         c2_artifacts=[{"artifact_id": "a", "material_id": "case", "description": "d"}],
         c2_envelopes=[_envelope("run-c2", directions=[
             {"direction": "other guide", "disposition": "investigated",
+             "applicability": "supported",
              "reason": "applies to the same mechanism", "source_ids": ["src_000002"]},
         ])],
     )
     assert diversity["label"] == "reused"
     assert diversity["qualifying_alternatives"] == 1
+
+
+@pytest.mark.parametrize("direction", [
+    # reason-only: no applicability at all is read as unknown and never qualifies
+    {"direction": "other guide", "disposition": "investigated",
+     "reason": "applies to the same mechanism", "source_ids": ["src_000002"]},
+    {"direction": "other guide", "disposition": "investigated", "applicability": "unknown",
+     "reason": "applies to the same mechanism", "source_ids": ["src_000002"]},
+    {"direction": "other guide", "disposition": "investigated", "applicability": "incompatible",
+     "reason": "wrong architecture", "source_ids": ["src_000002"]},
+    # supported without a nonblank reason
+    {"direction": "other guide", "disposition": "investigated", "applicability": "supported",
+     "source_ids": ["src_000002"]},
+    {"direction": "other guide", "disposition": "investigated", "applicability": "supported",
+     "reason": "   ", "source_ids": ["src_000002"]},
+    # supported and reasoned but without any resolved source identity
+    {"direction": "other guide", "disposition": "investigated", "applicability": "supported",
+     "reason": "applies to the same mechanism"},
+    # supported but the only identity is the prior primary locator itself
+    {"direction": "same case", "disposition": "investigated", "applicability": "supported",
+     "reason": "re-checked the prior case", "source_ids": ["src_000001"]},
+    # a rejected or unresolved disposition never qualifies, even when supported
+    {"direction": "other guide", "disposition": "rejected", "applicability": "supported",
+     "reason": "applies to the same mechanism", "source_ids": ["src_000002"]},
+    {"direction": "other guide", "disposition": "unresolved", "applicability": "supported",
+     "reason": "applies to the same mechanism", "source_ids": ["src_000002"]},
+])
+def test_diversity_non_qualifying_alternatives_keep_insufficient_label(tmp_path, direction):
+    diversity = _diversity_case(
+        tmp_path,
+        c2_sources={"src_000001": CASE_URL, "src_000002": OTHER_URL},
+        c2_materials=[_primary_at()],
+        c2_evidence=[{"run_id": "run-c2", "source_id": "src_000001", "quote": "q", "claim": "c"}],
+        c2_artifacts=[{"artifact_id": "a", "material_id": "case", "description": "d"}],
+        c2_envelopes=[_envelope("run-c2", directions=[direction])],
+    )
+    assert diversity["label"] == "insufficient_alternatives_established"
+    assert diversity["qualifying_alternatives"] == 0
+
+
+def test_direction_applicability_round_trips_and_defaults_to_unknown(tmp_path):
+    from search_agent.directions import normalize_directions
+
+    raw = [
+        {"direction": "a", "disposition": "investigated", "applicability": "supported",
+         "reason": "r"},
+        {"direction": "b", "disposition": "investigated", "applicability": "bogus"},
+        {"direction": "c", "disposition": "investigated"},
+    ]
+    normalized = normalize_directions(raw)
+    assert normalized[0]["applicability"] == "supported"
+    assert "applicability" not in normalized[1]
+    assert "applicability" not in normalized[2]
+    assert "reason" not in normalized[2]  # no invented reason
+
+    diversity = _diversity_case(
+        tmp_path,
+        c2_sources={"src_000001": CASE_URL, "src_000002": OTHER_URL},
+        c2_materials=[_primary_at()],
+        c2_evidence=[{"run_id": "run-c2", "source_id": "src_000001", "quote": "q", "claim": "c"}],
+        c2_artifacts=[{"artifact_id": "a", "material_id": "case", "description": "d"}],
+        c2_envelopes=[_envelope("run-c2", directions=[raw[0] | {"source_ids": ["src_000002"]}])],
+    )
+    assert diversity["label"] == "reused"
 
 
 def test_diversity_rejected_unseen_candidate_is_not_a_qualifying_alternative(tmp_path):

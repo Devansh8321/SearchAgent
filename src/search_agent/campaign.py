@@ -7,6 +7,7 @@ import json
 import logging
 import re
 import sqlite3
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +24,14 @@ from .probes import (
     read_execution_snapshot,
 )
 from .run_meta import load_run_manifest, utc_now
-from .sources import SourceError, SourceStore, read_source
+from .sources import (
+    SourceError,
+    SourceStore,
+    is_blocked,
+    is_blocked_record,
+    normalize_blocked,
+    read_source,
+)
 
 # workspace: origins are not auto-indexed as independent campaign evidence.
 _WORKSPACE_ORIGIN = re.compile(r"^workspace:", re.IGNORECASE)
@@ -573,6 +581,7 @@ class CampaignCatalog:
         *,
         max_rows: int = 20,
         exclude_run_id: str | None = None,
+        blocked: Sequence[str] = (),
     ) -> dict[str, Any]:
         """Compact title inventory of distinct indexed source occurrences.
 
@@ -582,6 +591,7 @@ class CampaignCatalog:
         """
         cid = campaign_id.strip()
         max_rows = max(1, min(int(max_rows), 50))
+        parts = normalize_blocked(blocked)
         rows = self._conn.execute(
             """
             SELECT DISTINCT o.run_id AS run_id,
@@ -618,6 +628,11 @@ class CampaignCatalog:
                     Path(row["out_dir"]), source_id, fallback=origin or source_id
                 )
                 title_cache[(run_id, source_id)] = title
+            # Withheld rows are not listed or counted: their locator or title is restricted.
+            if parts and (
+                is_blocked_record({"origin_url": origin}, parts) or is_blocked(title, parts)
+            ):
+                continue
             entries.append(
                 {
                     "run_id": run_id,
@@ -891,8 +906,32 @@ class CampaignCatalog:
         exclude_run_id: str | None = None,
         mode: EvidenceRetrievalMode | str | None = None,
         embedder: Embedder | None = None,
+        blocked: Sequence[str] = (),
     ) -> tuple[list[dict[str, Any]], str]:
-        """Dispatch lexical / semantic / hybrid. Returns (hits, mode_used)."""
+        """Dispatch lexical / semantic / hybrid. Returns (hits, mode_used).
+
+        ``blocked`` removes hits whose origin, requested or final locator matches a source
+        restriction. Screening runs after retrieval, so fewer than ``top_k`` hits may return.
+        """
+        hits, mode_used = self._dispatch_evidence(
+            campaign_id, query, top_k=top_k, exclude_run_id=exclude_run_id,
+            mode=mode, embedder=embedder,
+        )
+        parts = normalize_blocked(blocked)
+        if parts:
+            hits = [hit for hit in hits if not is_blocked_record(hit, parts)]
+        return hits, mode_used
+
+    def _dispatch_evidence(
+        self,
+        campaign_id: str,
+        query: str,
+        *,
+        top_k: int = 5,
+        exclude_run_id: str | None = None,
+        mode: EvidenceRetrievalMode | str | None = None,
+        embedder: Embedder | None = None,
+    ) -> tuple[list[dict[str, Any]], str]:
         resolved = resolve_evidence_retrieval(None if mode is None else str(mode))
         want = max(1, top_k)
         note_mode = resolved
@@ -1054,6 +1093,7 @@ class CampaignCatalog:
         segment_index: int = 0,
         offset: int = 0,
         max_chars: int = 12_000,
+        blocked: Sequence[str] = (),
     ) -> dict[str, Any]:
         """Exact bounded lookup of a recorded Bash execution scoped to a campaign."""
         record, exec_root, err = self.resolve_execution_for_campaign(
@@ -1061,6 +1101,9 @@ class CampaignCatalog:
         )
         if err or record is None or exec_root is None:
             raise ExecutionError(err or f"unknown execution {(run_id, execution_id)!r}")
+        parts = normalize_blocked(blocked)
+        if parts and is_blocked(str(record.get("command") or ""), parts):
+            raise SourceError("this execution names a source that is blocked for this run")
         snapshot = read_execution_snapshot(exec_root, str(record.get("snapshot_sha256") or ""))
         segments: list[str] = snapshot["segments"]
         total_segments = len(segments)
@@ -1114,6 +1157,7 @@ class CampaignCatalog:
         *,
         offset: int = 1,
         max_chars: int = 12_000,
+        blocked: Sequence[str] = (),
     ) -> dict[str, Any]:
         """Exact bounded lookup of a registered source (indexed or run-local)."""
         sid = str(source_id or "").strip()
@@ -1158,6 +1202,9 @@ class CampaignCatalog:
                 "content_sha256": sha,
                 "title": str(found.get("title") or found.get("url") or sid),
             }
+        parts = normalize_blocked(blocked)
+        if parts and is_blocked_record({"url": meta["url"], "title": meta["title"]}, parts):
+            raise SourceError("this source is blocked for this run")
 
         lines = text.splitlines()
         start_idx = max(0, int(offset) - 1)
@@ -1195,6 +1242,7 @@ class CampaignCatalog:
         segment_index: int = 0,
         offset: int | None = None,
         max_chars: int = 12_000,
+        blocked: Sequence[str] = (),
     ) -> dict[str, Any]:
         """Campaign-scoped exact record lookup for 'source' or 'execution'."""
         kind = str(record_type or "").strip().lower()
@@ -1205,6 +1253,7 @@ class CampaignCatalog:
                 record_id,
                 offset=1 if offset is None else int(offset),
                 max_chars=max_chars,
+                blocked=blocked,
             )
         if kind == "execution":
             return self.get_execution_record(
@@ -1214,6 +1263,7 @@ class CampaignCatalog:
                 segment_index=segment_index,
                 offset=0 if offset is None else int(offset),
                 max_chars=max_chars,
+                blocked=blocked,
             )
         if kind == "artifact":
             raise SourceError("record_type='artifact' is not available prior to V5D")
@@ -1229,8 +1279,14 @@ class CampaignCatalog:
         record_type: str | None = None,
         limit: int = 25,
         offset: int = 0,
+        blocked: Sequence[str] = (),
     ) -> dict[str, Any]:
-        """Bounded paginated discovery of authorized source and execution IDs."""
+        """Bounded paginated discovery of authorized source and execution IDs.
+
+        Records naming a blocked source are omitted before pagination, so ``total`` counts
+        only the records this caller may see.
+        """
+        parts = normalize_blocked(blocked)
         want_type = str(record_type).strip().lower() if record_type else None
         if want_type not in {None, "source", "execution"}:
             raise SourceError(
@@ -1266,6 +1322,12 @@ class CampaignCatalog:
                             if not sid or sid in seen_sids:
                                 continue
                             seen_sids.add(sid)
+                            preview = str(rec.get("title") or rec.get("url") or sid)
+                            if parts and (
+                                is_blocked_record({"url": rec.get("url") or ""}, parts)
+                                or is_blocked(preview, parts)
+                            ):
+                                continue
                             entries.append(
                                 {
                                     "run_id": rid,
@@ -1273,7 +1335,7 @@ class CampaignCatalog:
                                     "record_id": sid,
                                     "kind": str(rec.get("kind") or "web_fetch"),
                                     "url": str(rec.get("url") or ""),
-                                    "preview": str(rec.get("title") or rec.get("url") or sid)[:160],
+                                    "preview": preview[:160],
                                 }
                             )
                     except (OSError, json.JSONDecodeError):
@@ -1291,6 +1353,8 @@ class CampaignCatalog:
                 ).fetchall()
                 for erow in exec_rows:
                     cmd = " ".join(str(erow["command"] or "").split())
+                    if parts and is_blocked(cmd, parts):
+                        continue
                     entries.append(
                         {
                             "run_id": rid,

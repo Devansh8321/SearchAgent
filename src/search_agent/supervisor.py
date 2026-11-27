@@ -25,7 +25,7 @@ from __future__ import annotations
 
 import copy
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -37,7 +37,7 @@ from .finish import (
     verify_cross_run_probes,
     verify_cross_run_sources_with_metadata,
 )
-from .history import render_same_brief_history
+from .history import model_exposure, render_same_brief_history
 from .llm import chat_completions_create
 from .planner import (
     build_requirement_inventory,
@@ -68,7 +68,7 @@ from .run_meta import (
     CANONICAL_CONTRACT_VERSION,
     output_contract_version,
 )
-from .sources import SourceError
+from .sources import SourceError, normalize_blocked
 
 ConductResearch = Callable[[str], dict[str, Any]]
 
@@ -182,7 +182,8 @@ review, or finish cannot be combined with research or with each other in one
 response.
 
 CROSS-CAMPAIGN RESEARCH EXPLORATION
-The host may supply SAME-BRIEF HISTORY for this exact brief. It lists primary materials
+The host may supply SAME-BRIEF HISTORY for this exact brief; when it is absent or disabled,
+research independently and do not assume prior choices. It lists primary materials
 selected by earlier verified ready campaigns, the research directions earlier campaigns
 investigated with the dispositions their researchers recorded, meaningful observations, and
 any reasons given for rejection. Nonready earlier campaigns appear too; their leads guide
@@ -202,13 +203,16 @@ strategy, required acceptance conditions and execution boundaries. Elaborate ope
 choices; do not change fixed obligations to make a new source fit. Do not reproduce a prior
 selection mechanically, and never prefer novelty over fitness, evidence, or fidelity.
 
-In each relevant delegation, state the complementary direction and what observation would
-establish that the material qualifies. Include relevant earlier observations or rejection
-reasons only as clearly marked historical leads. Only a recorded reason may be relayed as a
-reason; never infer one from absence. After each research handoff, adapt the next investigation
-to actual findings, unresolved causal questions, construction needs, and remaining budget. If an
-avenue proves incompatible, redirect using that reason. Do not infer global source exhaustion
-from one failed query or from exhausted local budget.
+In each relevant delegation, state the complementary direction, the motivation drawn from
+earlier contributions, qualified observations or unresolved candidate outcomes, and what
+observation would establish that the material qualifies. Include relevant earlier observations
+or rejection reasons only as clearly marked historical leads. Only a recorded reason may be
+relayed as a reason; never infer one from absence. After each research handoff, adapt the next
+investigation to actual findings, unresolved causal questions, construction needs, and remaining
+budget. If an avenue proves incompatible, redirect using that reason. Do not infer global source
+exhaustion from one failed query or from exhausted local budget. A previously failed
+investigation may still be worth revisiting when its failure was temporary or its applicability
+was never resolved.
 
 History is navigation guidance, not evidence. Prior choices are guidance, not an exclusion list:
 reuse necessary background documentation and unique indispensable primary sources. Re-establish
@@ -309,8 +313,11 @@ facts, observed results, and hypothetical designs.
   research_role: primary (a researched source or case that informs a concrete
   construction choice; it must link verified evidence or a probe), background
   (shared reference material), or constructed (author-built fixture or synthetic
-  design). Keep artifacts=[] prior to V5D and explain material disposition in
-  artifact_gap.
+  design). For a primary material, set primary_evidence_indices to the evidence that
+  identifies the underlying case (a subset of its evidence_indices); other supporting
+  evidence substantiates other claims. Set intended_use to how that case informs the
+  elaborated blueprint; add no other identity field and no artifact linkage. Keep
+  artifacts=[] prior to V5D and explain material disposition in artifact_gap.
 - resource_proposal, runtime_dependencies, required_tools: justified target
   proposals. resource_proposal.cpu_limit and memory_mib_limit are execution
   ceilings that must fit the frozen environment_contract limits; cpu_request and
@@ -355,8 +362,10 @@ SUPERVISOR_REVIEW_HISTORY_NOTE = """SAME-BRIEF HISTORY CONTEXT (bounded; may be 
 Earlier campaigns for this exact brief. You may note in the overall summary whether a primary
 case looks like an earlier case under another URL (a mirror, fork or restatement), or whether
 it changes a permissible construction decision. Cite the evidence supporting any such view.
-Do not claim global novelty or duplication from absence in this context. Such an observation
-is not a reason to reject sound work, and it does not by itself decide pass or revise."""
+Do not claim global novelty or duplication from absence in this context, and do not penalize
+reuse by itself. A history-derived claim cannot satisfy an evidence requirement. Such an
+observation is not a reason to reject sound work, and it does not by itself decide pass or
+revise."""
 
 # Host-injected quality review instruction. The exact candidate JSON is appended
 # after this text in the review turn.
@@ -704,6 +713,8 @@ def run_supervisor(
     review_tail_turns: int = CAMPAIGN_BUDGET_DEFAULTS["review_tail_turns"],
     run_config: dict[str, Any] | None = None,
     same_brief_history: dict[str, Any] | None = None,
+    blocked: Sequence[str] = (),
+    campaign_history_enabled: bool = True,
 ) -> dict[str, Any]:
     """Run one V5.1 campaign: research, draft, quality review, then finalize.
 
@@ -721,6 +732,16 @@ def run_supervisor(
     draft and review state is not restorable; use a fresh campaign_id and checkpoint path.
     Provider turn logs go under ``provider_log_dir`` (default ``checkpoint_path.parent /
     "provider"``).
+
+    ``campaign_history_enabled`` false withholds earlier campaigns from the model: no historical
+    block reaches the supervisor, the researcher or quality review. The host still validates and
+    compares same-brief summaries (``same_brief_history``), and this campaign's own summary is
+    still recorded by the caller.
+
+    ``blocked`` is the campaign's source-restriction list. The same normalized list screens the
+    historical block (rendered once and reused for supervisor, researcher and review) and the
+    catalog fallbacks here. Injected ``search_evidence_fn``/``get_record_fn``/``list_records_fn``
+    must apply the same list; the CLI does so through the ``make_*_fn(blocked=...)`` factories.
     """
     if campaigns_dir is None and execution_resolver is None:
         raise ValueError(
@@ -736,8 +757,11 @@ def run_supervisor(
     brief_sha256 = canonical_brief_sha256(brief)
     if same_brief_history is not None and same_brief_history.get("brief_sha256") != brief_sha256:
         raise ValueError("same_brief_history was built for a different planner brief hash")
-    rendered_history = render_same_brief_history(same_brief_history)
-    history_text = str(rendered_history["text"])
+    blocked_parts = normalize_blocked(blocked)
+    rendered_history = render_same_brief_history(same_brief_history, blocked=blocked_parts)
+    # One model-facing block, reused for supervisor kickoff, researcher kickoff and review.
+    exposure = model_exposure(rendered_history, enabled=bool(campaign_history_enabled))
+    history_text = str(exposure["text"])
     requirement_inventory = build_requirement_inventory(brief, policy_overrides=policy_overrides)
     objective = mission_statement(brief)
     state = SupervisorState(
@@ -761,7 +785,6 @@ def run_supervisor(
         "planner_brief": brief,
         "planner_brief_sha256": brief_sha256,
         "requirement_inventory": requirement_inventory,
-        "same_brief_history": history_text,
         "progress": state.snapshot_for_model(),
         "instruction": (
             "Treat planner_brief and requirement_inventory as the frozen governing "
@@ -776,6 +799,8 @@ def run_supervisor(
             f"{review_tail_turns} turns is reserved for review and finalization."
         ),
     }
+    if campaign_history_enabled:
+        opening["same_brief_history"] = history_text
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": SUPERVISOR_SYSTEM_V5},
         {"role": "user", "content": json.dumps(opening, ensure_ascii=False)},
@@ -841,6 +866,7 @@ def run_supervisor(
                     segment_index=seg_idx,
                     offset=offset_arg,
                     max_chars=max_chars,
+                    blocked=blocked_parts,
                 )
                 return {"ok": True, "record": rec}
             except (SourceError, ExecutionError) as exc:
@@ -871,6 +897,7 @@ def run_supervisor(
                     record_type=record_type,
                     limit=limit,
                     offset=offset_arg,
+                    blocked=blocked_parts,
                 )
                 return {"ok": True, **page}
             except (SourceError, ExecutionError) as exc:
@@ -937,6 +964,7 @@ def run_supervisor(
         finished["planner_brief_sha256"] = brief_sha256
         finished["same_brief_history"] = {
             "brief_sha256": brief_sha256,
+            "campaign_history_enabled": bool(campaign_history_enabled),
             # Eligible comparison scope at kickoff (every eligible campaign, not a prompt subset).
             "prior_campaign_ids": [
                 str(entry.get("campaign_id"))
@@ -946,16 +974,14 @@ def run_supervisor(
             "comparison_campaign_count": rendered_history["comparison_campaign_count"],
             "comparison_ready_count": rendered_history["comparison_ready_count"],
             "comparison_snapshot_sha256": rendered_history["comparison_snapshot_sha256"],
-            "prompt_aggregate_scope": rendered_history["prompt_aggregate_scope"],
-            # Exposure: what the supervisor actually saw, separate from the comparison scope.
-            "prompt_detail_campaign_ids": rendered_history["prompt_detail_campaign_ids"],
-            "prompt_contributing_campaign_ids": rendered_history[
-                "prompt_contributing_campaign_ids"
-            ],
-            "omitted_detail_count": rendered_history["omitted_detail_count"],
-            "omitted_by_section": rendered_history["omitted_by_section"],
-            "prompt_policy_omitted_count": rendered_history["prompt_policy_omitted_count"],
-            "history_text_sha256": rendered_history["text_sha256"],
+            "prompt_aggregate_scope": exposure["prompt_aggregate_scope"],
+            # Exposure: what the model actually received, separate from the comparison scope.
+            "prompt_detail_campaign_ids": exposure["prompt_detail_campaign_ids"],
+            "prompt_contributing_campaign_ids": exposure["prompt_contributing_campaign_ids"],
+            "omitted_detail_count": exposure["omitted_detail_count"],
+            "omitted_by_section": exposure["omitted_by_section"],
+            "prompt_policy_omitted_count": exposure["prompt_policy_omitted_count"],
+            "history_text_sha256": exposure["text_sha256"],
         }
         finished["run_config"] = {
             "max_research_runs": max_research_runs,
@@ -1020,7 +1046,9 @@ def run_supervisor(
                 set_ctx(
                     {
                         "planner_brief_sha256": brief_sha256,
-                        "same_brief_history_text": history_text,
+                        "same_brief_history_text": (
+                            history_text if campaign_history_enabled else None
+                        ),
                         "attempts_used": state.attempts_used,
                         "attempts_max": state.attempts_max,
                         "prior_envelopes": list(state.run_envelopes),
@@ -1066,7 +1094,7 @@ def run_supervisor(
             ensure_ascii=False,
         )
         history_block = ""
-        if rendered_history["comparison_campaign_count"]:
+        if exposure["exposed"]:
             history_block = f"\n{SUPERVISOR_REVIEW_HISTORY_NOTE}\n{history_text}\n"
         return (
             f"{SUPERVISOR_QUALITY_REVIEW}{history_block}\nSAVED CANDIDATE (exact):\n{payload_json}"

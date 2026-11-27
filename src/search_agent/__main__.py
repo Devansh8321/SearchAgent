@@ -34,12 +34,17 @@ from .host import (
 from .planner import PlannerBriefError, canonical_brief_sha256, parse_planner_brief_text
 from .run_meta import CAMPAIGN_BUDGET_DEFAULTS, CANONICAL_CONTRACT_VERSION, campaign_run_config
 from .sandbox import DEFAULT_IMAGE, target_image_problems
+from .sources import normalize_blocked
 from .supervisor import run_supervisor
 
 
 def _campaign(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     if not args.model:
         parser.error("--model or SEARCH_AGENT_MODEL is required")
+    if any(not str(item).strip() for item in args.block):
+        # A blank pattern is a substring of every URL; refuse rather than block everything.
+        parser.error("--block requires a nonblank substring")
+    blocked = normalize_blocked(args.block)
     try:
         brief = parse_planner_brief_text(args.planner_brief.read_text(encoding="utf-8"))
     except PlannerBriefError as exc:
@@ -63,6 +68,9 @@ def _campaign(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     out = Path(args.out)
     campaigns_dir = args.campaigns_dir or out / "campaigns"
     runs_dir = out / "runs"
+    # Opt-out withholds earlier campaigns from the model only. The host still loads and compares
+    # same-brief summaries, and this campaign's own summary is still recorded below.
+    history_enabled = not args.no_campaign_history
     out.mkdir(parents=True, exist_ok=True)
     campaigns_dir.mkdir(parents=True, exist_ok=True)
     client = OpenAI()  # reads OPENAI_API_KEY and OPENAI_BASE_URL
@@ -89,6 +97,7 @@ def _campaign(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             "max_searches": args.max_searches,
             "max_reads": args.max_reads,
             "evidence_retrieval": args.evidence_retrieval,
+            "blocked": list(blocked),
         },
     )
     result = run_supervisor(
@@ -101,19 +110,23 @@ def _campaign(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
         max_supervisor_turns=args.max_turns,
         checkpoint_path=out / f"{campaign_id}.checkpoint.json",
         search_evidence_fn=make_search_campaign_evidence_fn(
-            campaign_id=campaign_id, campaigns_dir=campaigns_dir, mode=args.evidence_retrieval
+            campaign_id=campaign_id, campaigns_dir=campaigns_dir, mode=args.evidence_retrieval,
+            blocked=blocked,
         ),
         get_record_fn=make_get_research_record_fn(
-            campaign_id=campaign_id, campaigns_dir=campaigns_dir
+            campaign_id=campaign_id, campaigns_dir=campaigns_dir, blocked=blocked
         ),
         list_records_fn=make_list_research_records_fn(
-            campaign_id=campaign_id, campaigns_dir=campaigns_dir
+            campaign_id=campaign_id, campaigns_dir=campaigns_dir, blocked=blocked
         ),
+        blocked=blocked,
         campaigns_dir=campaigns_dir,
         review_tail_turns=args.review_tail_turns,
         return_unvalidated_on_exhaustion=True,
         same_brief_history=same_brief_history,
+        campaign_history_enabled=history_enabled,
         run_config=campaign_run_config(
+            campaign_history_enabled=history_enabled,
             evidence_retrieval=args.evidence_retrieval,
             sandbox_enabled=bool(args.sandbox),
             sandbox_image=args.sandbox_image,
@@ -121,6 +134,7 @@ def _campaign(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
             research_turns=args.research_turns,
             max_searches=args.max_searches,
             max_reads=args.max_reads,
+            blocked_patterns=list(blocked),
         ),
     )
     path = out / f"{campaign_id}.json"
@@ -187,6 +201,13 @@ def main() -> None:
     camp.add_argument("--max-reads", type=int, default=defaults["max_reads"])
     camp.add_argument("--evidence-retrieval", choices=["lexical", "semantic", "hybrid"],
                       default="lexical")
+    camp.add_argument("--block", action="append", default=[], metavar="SUBSTRING",
+                      help="source restriction: a case-insensitive URL substring that search "
+                           "results, fetches, cached evidence and history must not expose. "
+                           "Repeatable; best-effort within supported application paths only")
+    camp.add_argument("--no-campaign-history", action="store_true",
+                      help="do not show earlier same-brief campaigns to the model (host "
+                           "comparison and this campaign's own summary are still recorded)")
     camp.add_argument("--sandbox", action="store_true",
                       help="give each research run a Docker sandbox")
     camp.add_argument("--sandbox-image", default=DEFAULT_IMAGE,

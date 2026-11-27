@@ -9,6 +9,8 @@ from __future__ import annotations
 import hashlib
 import json
 
+import pytest
+
 from search_agent.finish import validate_finish_payload
 from search_agent.history import (
     assess_diversity,
@@ -709,7 +711,12 @@ def test_scale_300_campaigns_render_within_bounds_with_exact_exposure(tmp_path):
     # Every selection is still counted in the comparison even though most are not listed.
     assert "more not shown here" in rendered["text"]
     assert rendered["omitted_by_section"]["identities"] > 0
-    assert len(build_cumulative_view_of(history)["selected_identities"]) == total
+    cumulative = build_cumulative_view_of(history)["selected_identities"]
+    assert len(cumulative) == total
+    # The oldest eligible selection is still a known overlap in the cumulative comparison,
+    # even though the bounded prompt lists only the most recent campaigns.
+    oldest = canonical_source_identity("https://example.org/scale/1")
+    assert oldest in {record["identity"] for record in cumulative}
     # The header is always present and states the full eligible count.
     assert f"Prior campaigns for this exact brief: {total}" in rendered["text"]
 
@@ -741,3 +748,335 @@ def test_source_policy_omits_blocked_leads_from_the_prompt_only(tmp_path):
     assert open_view["prompt_policy_omitted_count"] == 0
     assert "omitted by source policy" not in open_view["text"]
     assert {e["campaign_id"] for e in history["prior_campaigns"]} == {"c1", "c2"}
+
+
+# ------------------------------------------------- V5.1 integration corrections (spec section 8)
+# Read path, applicability and source restrictions. Every case runs through the recorded
+# summaries and the real catalog; none calls a provider.
+
+
+def _indexed_campaign(tmp_path, cat, campaign_id: str, pages: dict[str, str]) -> dict[str, str]:
+    """A real attached run whose sources are indexed (searchable). Returns url -> source_id."""
+    from search_agent.sources import SourceStore
+
+    run_id = f"run-{campaign_id}"
+    run_dir = tmp_path / "runs" / run_id
+    store = SourceStore(run_dir / "sources")
+    ids: dict[str, str] = {}
+    for url, text in pages.items():
+        record = store.add(text, kind="web_fetch", requested_url=url, final_url=url)
+        ids[url] = record["source_id"]
+    cat.register_run(run_id=run_id, out_dir=run_dir, outcome="findings_accepted")
+    cat.attach_run(campaign_id, run_id)
+    return ids
+
+
+def _rich_seed(*, materials, evidence, status="ready"):
+    seed = _seed(materials, evidence, status=status, rationale="accepted on the fixture case")
+    seed["task_blueprint"] = {
+        "difficulty_crux": "interacting monotonicity under the per-chunk schedule",
+        "professional_goal": "a scorer that ranks schedules",
+    }
+    seed["private_answer_materials"] = [
+        {"description": "PRIVATE-ANSWER-MARKER completed schedule"}
+    ]
+    return seed
+
+
+def test_rich_retrieval_keeps_intended_use_and_blueprint_and_withholds_private_answers(tmp_path):
+    brief = _brief()
+    with _catalog(tmp_path) as cat:
+        _campaign(cat, "c1", {"src_000001": CASE_URL})
+        material = _mat("case", "primary", evidence_indices=[0],
+                        intended_use="INTENDED-USE-MARKER drives the CPU reduction order")
+        output = _output("c1", brief, _rich_seed(
+            materials=[material], evidence=[_ev("c1", "src_000001")]))
+        record_campaign_summary(output, catalog=cat, output_path=tmp_path / "c1.json",
+                                verified=True)
+        history = build_same_brief_history(cat, brief_sha256=brief, exclude_campaign_id="c9")
+    from search_agent.history import render_same_brief_history
+
+    text = render_same_brief_history(history)["text"]
+    assert "INTENDED-USE-MARKER" in text
+    assert "difficulty_crux: interacting monotonicity" in text
+    assert "PRIVATE-ANSWER-MARKER" not in text
+
+
+def test_investigation_observation_and_limitation_survive_together(tmp_path):
+    from search_agent.history import render_same_brief_history
+
+    brief = _brief()
+    envelope = {
+        "run_id": "run-c1", "status": "completed", "brief": "Probe CPU adaptation",
+        "investigation_summary": {
+            "examined": ["inspected the reduction"],
+            "established": "OBSERVATION-MARKER the schedule tracks ownership",
+            "limitations": "LIMITATION-MARKER measured only on CPU",
+        },
+    }
+    with _catalog(tmp_path) as cat:
+        _campaign(cat, "c1", {"src_000001": CASE_URL})
+        output = _output("c1", brief, _seed(
+            [_mat("case", "primary", evidence_indices=[0])], [_ev("c1", "src_000001")]),
+            envelopes=[envelope])
+        record_campaign_summary(output, catalog=cat, output_path=tmp_path / "c1.json",
+                                verified=True)
+        history = build_same_brief_history(cat, brief_sha256=brief, exclude_campaign_id="c9")
+    lines = [line for line in render_same_brief_history(history)["text"].splitlines()
+             if "OBSERVATION-MARKER" in line]
+    assert len(lines) == 1
+    assert "LIMITATION-MARKER" in lines[0]  # the consequential limitation stays with its finding
+
+
+def test_nonready_candidate_is_a_lead_and_never_a_selection(tmp_path):
+    from search_agent.history import build_cumulative_view, render_same_brief_history
+
+    brief = _brief()
+    with _catalog(tmp_path) as cat:
+        _campaign(cat, "c1", {"src_000001": CASE_URL})
+        output = _output("c1", brief, _seed(
+            [_mat("case", "primary", evidence_indices=[0])], [_ev("c1", "src_000001")],
+            status="incomplete_budget"))
+        record_campaign_summary(output, catalog=cat, output_path=tmp_path / "c1.json",
+                                verified=False)
+        history = build_same_brief_history(cat, brief_sha256=brief, exclude_campaign_id="c9")
+    text = render_same_brief_history(history)["text"]
+    candidate = canonical_source_identity(CASE_URL)
+    nonready = text.split("Nonready earlier campaigns", 1)[1]
+    assert candidate in nonready  # shown as an unverified lead
+    assert "Selected primary materials from verified ready campaigns" not in text
+    assert build_cumulative_view(history["prior_campaigns"])["selected_identities"] == []
+
+
+def test_same_identity_merges_while_distinct_identity_and_applicability_survive(tmp_path):
+    from search_agent.history import build_cumulative_view
+
+    brief = _brief()
+    supported = {"direction": "Interleaved scheduling", "disposition": "investigated",
+                 "applicability": "supported", "reason": "fits the mechanism"}
+    with _catalog(tmp_path) as cat:
+        _campaign(cat, "c1", {"src_000001": CASE_URL})
+        _campaign(cat, "c2", {"src_000001": CASE_URL, "src_000002": OTHER_URL})
+        record_campaign_summary(
+            _output("c1", brief, _seed([], [], status="incomplete_budget"),
+                    envelopes=[_envelope("run-c1", directions=[
+                        {**supported, "source_ids": ["src_000001"]}])]),
+            catalog=cat, output_path=tmp_path / "c1.json", verified=False)
+        record_campaign_summary(
+            _output("c2", brief, _seed([], [], status="incomplete_budget"),
+                    envelopes=[_envelope("run-c2", directions=[
+                        # same candidate identity, same outcome: equivalent, merges with c1
+                        {**supported, "source_ids": ["src_000001"]},
+                        # same candidate identity, different applicability: kept apart
+                        {**supported, "applicability": "unknown", "source_ids": ["src_000001"]},
+                        # different candidate identity: kept apart
+                        {**supported, "source_ids": ["src_000002"]},
+                    ])]),
+            catalog=cat, output_path=tmp_path / "c2.json", verified=False)
+        history = build_same_brief_history(cat, brief_sha256=brief, exclude_campaign_id="c9")
+    groups = build_cumulative_view(history["prior_campaigns"])["explored_directions"]
+    assert len(groups) == 3
+    merged = [g for g in groups if g["occurrences"] == 2]
+    assert len(merged) == 1
+    assert merged[0]["campaign_ids"] == ["c1", "c2"]
+    assert merged[0]["applicability"] == "supported"
+    assert sorted(g["applicability"] for g in groups) == ["supported", "supported", "unknown"]
+    assert {tuple(g["source_identities"]) for g in groups} == {
+        (canonical_source_identity(CASE_URL),), (canonical_source_identity(OTHER_URL),),
+    }
+
+
+def test_blocked_locator_hides_a_lead_whose_prose_has_no_url_and_keeps_the_comparison(tmp_path):
+    from search_agent.history import render_same_brief_history
+
+    brief = _brief()
+    with _catalog(tmp_path) as cat:
+        _campaign(cat, "c1", {"src_000001": CASE_URL, "src_000002": OTHER_URL})
+        output = _output("c1", brief, _seed(
+            [_mat("guide", "primary", evidence_indices=[0])], [_ev("c1", "src_000002")]),
+            envelopes=[_envelope("run-c1", directions=[{
+                "direction": "MECHANISM-LEAD-MARKER", "disposition": "investigated",
+                "applicability": "supported", "reason": "the linked ticket covers it",
+                "source_ids": ["src_000001"],
+            }])])
+        record_campaign_summary(output, catalog=cat, output_path=tmp_path / "c1.json",
+                                verified=True)
+        history = build_same_brief_history(cat, brief_sha256=brief, exclude_campaign_id="c9")
+    open_view = render_same_brief_history(history)
+    policy_view = render_same_brief_history(history, blocked=["org/repo/issues/42"])
+    assert "MECHANISM-LEAD-MARKER" in open_view["text"]
+    assert "MECHANISM-LEAD-MARKER" not in policy_view["text"]
+    assert "the linked ticket" not in policy_view["text"]
+    assert policy_view["prompt_policy_omitted_count"] >= 1
+    for key in ("comparison_campaign_count", "comparison_ready_count",
+                "comparison_snapshot_sha256"):
+        assert policy_view[key] == open_view[key]
+
+
+def test_catalog_search_records_and_inventory_respect_source_restrictions(tmp_path):
+    from search_agent.host import (
+        make_get_research_record_fn,
+        make_list_research_records_fn,
+        make_search_campaign_evidence_fn,
+    )
+    from search_agent.sources import SourceError
+
+    campaigns_dir = tmp_path / "campaigns"
+    blocked = ["github.com/org/repo"]
+    with _catalog(tmp_path) as cat:
+        ids = _indexed_campaign(tmp_path, cat, "cur", {
+            CASE_URL: "restricted scheduling mechanism for the case",
+            OTHER_URL: "permitted scheduling mechanism for the guide",
+        })
+        _indexed_campaign(tmp_path, cat, "other", {
+            "https://example.net/other-campaign": "scheduling mechanism elsewhere",
+        })
+        open_hits, _ = cat.search_evidence("cur", "scheduling mechanism", top_k=5, mode="lexical")
+        screened, _ = cat.search_evidence("cur", "scheduling mechanism", top_k=5, mode="lexical",
+                                          blocked=blocked)
+        inventory = cat.list_indexed_source_inventory("cur", blocked=blocked)
+        with pytest.raises(SourceError):
+            cat.get_research_record("cur", "run-cur", "source", ids[CASE_URL], blocked=blocked)
+        permitted = cat.get_research_record("cur", "run-cur", "source", ids[OTHER_URL],
+                                            blocked=blocked)
+
+    assert {h["url"] for h in open_hits} == {CASE_URL, OTHER_URL}
+    assert {h["url"] for h in screened} == {OTHER_URL}  # permitted current evidence still found
+    assert all("example.net" not in h["url"] for h in screened)  # campaign isolation holds
+    # The inventory lists titles; the restricted row is dropped and not counted.
+    assert "restricted scheduling" not in inventory["text"]
+    assert "permitted scheduling" in inventory["text"]
+    assert inventory["total"] == 1
+    assert [row["url"] for row in inventory["rows"]] == [OTHER_URL]
+    assert permitted["source_id"] == ids[OTHER_URL]
+
+    search = make_search_campaign_evidence_fn(campaign_id="cur", campaigns_dir=campaigns_dir,
+                                              blocked=blocked)
+    assert {h["url"] for h in search("scheduling mechanism", 5)} == {OTHER_URL}
+
+    get_record = make_get_research_record_fn(campaign_id="cur", campaigns_dir=campaigns_dir,
+                                             blocked=blocked)
+    refused = get_record("run-cur", "source", ids[CASE_URL])
+    assert refused["ok"] is False
+    refusal = json.dumps(refused)  # a refusal names neither the blocked locator nor its content
+    assert "github.com" not in refusal and "restricted scheduling" not in refusal
+    assert get_record("run-cur", "source", ids[OTHER_URL])["ok"] is True
+
+    listed = make_list_research_records_fn(campaign_id="cur", campaigns_dir=campaigns_dir,
+                                           blocked=blocked)(record_type="source")
+    assert listed["ok"] is True
+    assert ids[CASE_URL] not in {r["record_id"] for r in listed["records"]}
+    assert ids[OTHER_URL] in {r["record_id"] for r in listed["records"]}
+
+
+def test_researcher_search_evidence_withholds_blocked_hits(tmp_path):
+    from search_agent import ResearchError, research
+    from tests.test_agent import ScriptedModel
+
+    campaigns_dir = tmp_path / "campaigns"
+    with _catalog(tmp_path) as cat:
+        _indexed_campaign(tmp_path, cat, "cur", {
+            CASE_URL: "restricted scheduling mechanism for the case",
+            OTHER_URL: "permitted scheduling mechanism for the guide",
+        })
+    seen: list[list[dict]] = []
+
+    def capture(messages):
+        seen.append(list(messages))
+        return ("search", {"query": "again", "source": "web"})
+
+    steps = [("search_evidence", {"query": "scheduling mechanism", "top_k": 5}), capture]
+    with pytest.raises(ResearchError):
+        research(
+            "Establish the scheduling mechanism.",
+            out_dir=tmp_path / "run", model="fake", client=ScriptedModel(steps),
+            campaign_id="cur", campaigns_dir=campaigns_dir,
+            blocked=["github.com/org/repo"], max_turns=2,
+            search=lambda query, source: [],
+            fetch=lambda url, blocked: (url, "unused"),
+        )
+    tool_payloads = [json.loads(m["content"]) for m in seen[0] if m["role"] == "tool"]
+    results = [hit for payload in tool_payloads for hit in payload.get("results", [])]
+    urls = {hit.get("url") for hit in results}
+    assert OTHER_URL in urls
+    assert CASE_URL not in urls
+    assert "restricted scheduling" not in json.dumps(tool_payloads)
+
+
+def test_redirect_into_a_blocked_locator_is_refused_and_not_stored(tmp_path):
+    from search_agent import ResearchError, research
+    from tests.test_agent import ScriptedModel
+
+    seen: list[list[dict]] = []
+
+    def capture(messages):
+        seen.append(list(messages))
+        return ("search", {"query": "again", "source": "web"})
+
+    start = "https://docs.example.org/guide"
+    restricted_final = "https://github.com/org/repo/issues/42"
+    with pytest.raises(ResearchError):
+        research(
+            "Establish the guide content.",
+            out_dir=tmp_path / "run", model="fake",
+            client=ScriptedModel([("web_fetch", {"url": start}), capture]),
+            blocked=["github.com/org/repo"], max_turns=2,
+            search=lambda query, source: [],
+            fetch=lambda url, blocked: (restricted_final, "RESTRICTED-BODY-MARKER text"),
+        )
+    transcript = json.dumps([m for m in seen[0] if m["role"] == "tool"])
+    assert "blocked for this run" in transcript
+    assert "RESTRICTED-BODY-MARKER" not in transcript
+    stored = (tmp_path / "run" / "sources" / "index.jsonl")
+    assert not stored.exists() or "github.com/org/repo" not in stored.read_text()
+
+
+def test_findings_schema_accepts_optional_applicability_and_rejects_invalid_values():
+    import jsonschema
+
+    from search_agent import load_findings_schema
+
+    schema = load_findings_schema()
+
+    def payload(direction: dict) -> dict:
+        return {
+            "findings": [], "local_probes": [],
+            "investigation_summary": {
+                "examined": [], "established": "", "limitations": "",
+                "directions": [direction],
+            },
+        }
+
+    base = {"direction": "d", "disposition": "investigated", "reason": "r"}
+    jsonschema.validate(payload(base), schema)  # absent applicability is valid
+    for value in ("supported", "incompatible", "unknown"):
+        jsonschema.validate(payload({**base, "applicability": value}), schema)
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate(payload({**base, "applicability": "distinct"}), schema)
+
+
+def test_applicability_is_preserved_through_normalization_and_handoff_and_absent_stays_unknown(
+    tmp_path,
+):
+    from search_agent.directions import normalize_directions
+    from search_agent.outcome import build_run_outcome
+
+    raw = [
+        {"direction": "a", "disposition": "investigated", "applicability": "supported",
+         "reason": "observed fit"},
+        {"direction": "b", "disposition": "investigated", "applicability": "maybe"},
+        {"direction": "c", "disposition": "rejected", "reason": "policy denial"},
+    ]
+    normalized = normalize_directions(raw)
+    assert [d.get("applicability") for d in normalized] == ["supported", None, None]
+    assert "reason" not in normalized[1]  # no reason is invented for an unrecognized entry
+
+    envelope = build_run_outcome(
+        brief="b", run_id="run-x", out_dir=tmp_path,
+        result={"findings": [], "local_probes": [],
+                "investigation_summary": {"examined": [], "established": "",
+                                          "limitations": "", "directions": raw}},
+    )
+    handed = envelope["investigation_summary"]["directions"]
+    assert handed[0]["applicability"] == "supported"
+    assert "applicability" not in handed[1] and "applicability" not in handed[2]

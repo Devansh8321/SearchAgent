@@ -45,7 +45,8 @@ than a few runs.
 .venv/bin/search-agent campaign \
     --planner-brief <exact-upstream-planner-brief.json> \
     --campaign-id <fresh-id> --out runs/<new-name> --model <model> \
-    [--campaigns-dir runs/<shared-catalog>] [--sandbox] [--sandbox-image <image>] \
+    [--campaigns-dir runs/<shared-catalog>] [--block <url-substring>]... \
+    [--no-campaign-history] [--sandbox] [--sandbox-image <image>] \
     [--require-target-image] [--max-runs 3]
 .venv/bin/search-agent verify runs/<new-name>/<fresh-id>.json \
     --campaigns-dir runs/<shared-catalog>
@@ -65,10 +66,9 @@ The one-shot `search-agent run` command was retired in V5.1; `campaign` takes th
   evidence: each campaign re-establishes its own claims and never cites earlier IDs.
   The `diversity=` line is evaluation metadata; it never gates readiness, and
   deterministic code never reports `distinct`.
-- The `campaign` command has no `--block` flag. Source policy is applied by the
-  host to each research run. Historical leads are not yet filtered by a
-  campaign-level blocked list in production. See the source-policy boundary in
-  `docs/usage.md`.
+- `--block SUBSTRING` (repeatable) is a case-insensitive URL substring restriction. It applies to live search and fetch (including redirects), the researcher's `search_evidence`, the supervisor's evidence and record lookups, the source inventory and history. It is best-effort within those paths; it is not a gateway, and it does not screen arbitrary prose or shell subprocess behavior. See the source-restriction section of `docs/usage.md`.
+- `--no-campaign-history` withholds earlier same-brief campaigns from the model only. Comparison and this campaign's own summary are still recorded, so later campaigns still see it.
+- A researcher's directions may report `applicability` (`supported`, `incompatible`, `unknown`). Only `supported` with a reason and a new source identity counts as a qualifying alternative, and nothing is gated on it.
 
 Exit code 0 prints the result as JSON. A non-zero exit with
 `ResearchError: no accepted submission` means the run found nothing it could

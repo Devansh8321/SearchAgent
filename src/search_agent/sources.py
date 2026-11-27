@@ -84,6 +84,35 @@ def is_blocked(url: str, blocked: Sequence[str]) -> bool:
     return any(part.lower() in url.lower() for part in blocked)
 
 
+# Locator fields a source-bearing catalog record may carry (requested, final and origin URLs).
+_LOCATOR_FIELDS = ("url", "requested_url", "final_url", "origin_url")
+
+
+def normalize_blocked(patterns: Sequence[str] | None) -> tuple[str, ...]:
+    """Trimmed, non-empty blocked substrings. An empty pattern would match every locator, so
+    blank entries are dropped here and rejected at the CLI boundary."""
+    out: list[str] = []
+    for part in patterns or ():
+        text = str(part).strip()
+        if text and text not in out:
+            out.append(text)
+    return tuple(out)
+
+
+def is_blocked_record(record: dict[str, Any], blocked: Sequence[str]) -> bool:
+    """True when any locator field of a source-bearing record matches a blocked substring.
+
+    Uses the same case-insensitive matcher as live search and fetch, so one list governs both.
+    """
+    if not blocked:
+        return False
+    return any(
+        is_blocked(str(record.get(field) or ""), blocked)
+        for field in _LOCATOR_FIELDS
+        if record.get(field)
+    )
+
+
 def _check_public(url: str, blocked: Sequence[str]) -> None:
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:

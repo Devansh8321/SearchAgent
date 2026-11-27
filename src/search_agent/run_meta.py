@@ -47,6 +47,7 @@ def campaign_run_config(**overrides: Any) -> dict[str, Any]:
     """
     unknown = sorted(set(overrides) - set(CAMPAIGN_BUDGET_DEFAULTS) - {
         "evidence_retrieval", "sandbox_enabled", "sandbox_image", "require_target_image",
+        "blocked_patterns", "campaign_history_enabled",
     })
     if unknown:
         raise ValueError(f"unknown campaign config keys: {', '.join(unknown)}")
