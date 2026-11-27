@@ -51,7 +51,7 @@ cp .env.example .env
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Primary endpoint base URL. |
 | `SECONDARY_API_KEY` | *(required with `--use-secondary`)* | API key when passing `--use-secondary` to V5 scripts. |
 | `SECONDARY_BASE_URL` | *(optional)* | Secondary endpoint base URL (used with `--use-secondary`). |
-| `SEARCH_AGENT_MODEL` | `gpt-4.1-mini` (CLI) / `glm-5.3` (smoke script) | Default model when `--model` is omitted. |
+| `SEARCH_AGENT_MODEL` | *(required for CLI if `--model` omitted; `glm-5.3` in smoke script; `.env.example` sets `gpt-4.1-mini`)* | Default model when `--model` is omitted. |
 | `SEARXNG_URL` | `http://127.0.0.1:8080` | Local SearXNG URL for `source="web"`. |
 | `SEARXNG_MIN_INTERVAL_SEC` | `2` | Minimum seconds between SearXNG queries. |
 | `GITHUB_TOKEN` | *(unset)* | Optional; raises GitHub API rate limits. |
@@ -158,7 +158,7 @@ For single-question evidence-backed research without a supervisor:
 | `task` | *(required)* | Research question / task string. |
 | `--out` | *(required)* | New output directory (refused if a result already exists). |
 | `--model` | `$SEARCH_AGENT_MODEL` | Chat-completions model. |
-| `--purpose` | `task_seed` (when set) / general | `task_seed` (legacy `schemas/seed.json`) or `evidence_collection` (findings-only worker). |
+| `--purpose` | `None` (general research) | `task_seed` (legacy `schemas/seed.json`) or `evidence_collection` (findings-only worker). |
 | `--answer-schema` | *(none)* | Custom JSON Schema file for the `answer` field. |
 | `--block` | *(none, repeatable)* | URL substring to exclude from search/fetch. |
 | `--max-searches` | `10` | Max search tool calls. |
@@ -247,6 +247,21 @@ runs/smoke-v5/
 - `progress`, `usage`, `transcript`: turn counts, token totals, and full supervisor message history.
 
 **Author Agent handoff:** Pass `result` (the seed + verified provenance) to the Author Agent—do **not** pass the raw supervisor `transcript` or any `author_only` / `verifier_only` materials to a downstream solver.
+
+### Quick Inspection Command
+
+Inspect a finished campaign's status, budget, review history, and token usage:
+
+```bash
+.venv/bin/python -c '
+import json
+d = json.load(open("runs/smoke-v5/results/vpp-docs-example.json"))
+qg = d.get("quality_gate", {})
+print("validated:", d["validated"], "| status:", (d.get("result") or {}).get("status"))
+print("attempts:", (d.get("result") or {}).get("attempts_used"), "| usage:", d.get("usage"))
+print("phase:", qg.get("phase"), "| revisions:", qg.get("revision"), "| reviews:", len(qg.get("reviews", [])))
+'
+```
 
 ---
 
