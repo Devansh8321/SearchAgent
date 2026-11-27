@@ -4,7 +4,7 @@ A provenance-bound research and task-seed system that sits between a **Planner**
 
 Every cited source claim is checked against a stored source snapshot, and in V5A/V5 contracts every local probe claim is checked against a captured sandbox execution snapshot. In full V5 (`--contract-version v5`), a supervisor orchestrates bounded research runs, persists a candidate draft, runs a host-gated quality review, and finalizes the exact reviewed revision by reference.
 
-> **Status note:** Full V5 (V5A probes, V5B/V5C author-ready seed contract, progressive delegation, and host-gated draft → quality review → finalize) is implemented and covered by deterministic tests. Live V5 final acceptance is in progress and has not yet been declared passed. V5D (binary artifact transfer / target-image preflight) is deferred.
+> **Status note:** Full V5 (V5A probes, V5B/V5C author-ready seed contract, progressive delegation, and host-gated draft → quality review → finalize) is implemented and covered by deterministic tests. Live V5 final acceptance is in progress and has not yet been declared passed. V5D (binary artifact transfer / target-image preflight) and programmatic cross-primary-source corroboration enforcement are deferred (not yet implemented).
 
 ## Documentation Map
 
