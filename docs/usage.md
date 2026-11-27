@@ -56,13 +56,15 @@ cp .env.example .env
 | `SEARXNG_MIN_INTERVAL_SEC` | `2` | Minimum seconds between SearXNG queries. |
 | `GITHUB_TOKEN` | *(unset)* | Optional; raises GitHub API rate limits. |
 | `STACKEXCHANGE_KEY` | *(unset)* | Optional; raises Stack Exchange API rate limits. |
-| `SANDBOX_IMAGE` | `python:3.12-bookworm` | Docker image for the disposable researcher sandbox. |
+| `SANDBOX_IMAGE` | `python:3.12-bookworm` *(listed in `.env.example`; CLI uses `--sandbox-image`)* | Docker image for the disposable researcher sandbox (`DEFAULT_IMAGE` in `sandbox.py`; pass `--sandbox-image` to override). |
 | `SEARCH_AGENT_CAMPAIGNS_DIR` | `./campaigns` | Default SQLite catalog directory for standalone `--campaign`. |
 | `SEARCH_AGENT_EVIDENCE_RETRIEVAL` | `hybrid` | Campaign `search_evidence` mode: `lexical`, `semantic`, or `hybrid`. |
 | `SEARCH_AGENT_EMBEDDINGS` | `0` | Set to `1` to enable BGE-M3 embeddings (requires `.[embeddings]`). |
 | `SEARCH_AGENT_EMBEDDING_MODEL` | `BAAI/bge-m3` | HuggingFace model name for embeddings. |
-| `LLM_MIN_INTERVAL_SEC` | `0.5` | Minimum seconds between LLM calls (`0` disables). |
-| `LLM_MAX_RETRIES` | `4` | Retries after transient/429 LLM failures. |
+| `LLM_MIN_INTERVAL_SEC` | `0.5` | Minimum seconds between LLM calls (`0` disables pacing). |
+| `LLM_MAX_RETRIES` | `4` | Extra retry attempts after transient/429 LLM failures. |
+| `LLM_RETRY_BASE_SEC` | `2.0` | Initial exponential backoff base (seconds) for LLM retries. |
+| `LLM_RETRY_MAX_SEC` | `30.0` | Maximum backoff cap (seconds) for LLM retries. |
 
 > **Note:** Creating `.env` does not export variables into your interactive shell. Scripts call `load_dotenv()`, so either pass `--model <model-name>` explicitly or export `SEARCH_AGENT_MODEL` in your shell before referencing `"$SEARCH_AGENT_MODEL"`.
 

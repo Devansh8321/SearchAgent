@@ -66,13 +66,38 @@ PYTHONPATH=src .venv/bin/python scripts/run_v5_fixture_reviews.py \
 
 ---
 
-## 4. Live Smoke & Acceptance Evaluation
+## 4. Planner Briefs (Charters) & Live Smoke / Acceptance Evaluation
 
-Live V5 smokes run against the two frozen charters:
-- [`briefs/v4-vpp-divergence.json`](briefs/v4-vpp-divergence.json)
-- [`briefs/v5-risk-scorer.json`](briefs/v5-risk-scorer.json)
+### Planner Briefs (`eval/briefs/`)
 
-Grade both the reviewer's decisions and the final seed independently using [`v5_seed_quality_rubric.md`](v5_seed_quality_rubric.md) (8 criteria scored 0/1/2: causal coherence, evidence applicability, task independence, substantive solver work, public solvability/leakage, independent acceptance, constructibility, readiness). Always cite field paths and source/probe IDs, and report turns, attempts, review/revision counts, token usage, and any truncation. Do not average away a central contradiction or answer leakage.
+Supervised V4/V5 campaigns take a structured **Planner Brief (charter)** JSON validated against [`schemas/planner_brief.json`](../schemas/planner_brief.json). Each charter defines:
+- `domain`, `task_family`, `search_goal`
+- `required_mechanisms` (mandatory technical mechanisms the task must establish)
+- `research_questions` and `requested_materials`
+- `constraints` (`execution_boundary`, `gpu`, `proposed_cpu_limit`, `proposed_memory_mib_limit`, `material_kind`)
+
+At campaign start, `planner.py` validates the charter, computes `charter_sha256`, and derives the frozen `requirement_inventory` that the final V5 seed's `requirement_coverage` must account for.
+
+**Frozen JSON charters in `eval/briefs/`:**
+- [`briefs/v4-vpp-divergence.json`](briefs/v4-vpp-divergence.json) — faithful-reduction VPP train/eval stale-mode divergence task family.
+- [`briefs/v5-risk-scorer.json`](briefs/v5-risk-scorer.json) — stateful black-box risk-scorer calibration/monotonicity task family.
+
+*(The numbered markdown files `eval/briefs/01-*.md` through `10-*.md` are legacy free-text briefs for standalone `search-agent run --purpose task_seed`, not V4/V5 JSON charters.)*
+
+Validate a custom charter before running a live campaign:
+
+```bash
+PYTHONPATH=src .venv/bin/python -c '
+import json
+from search_agent.planner import validate_planner_brief
+validate_planner_brief(json.load(open("eval/briefs/v5-risk-scorer.json")))
+print("charter valid")
+'
+```
+
+### Live Smoke & Rubric Grading
+
+Grade both the reviewer's decisions and the final seed independently against its own charter using [`v5_seed_quality_rubric.md`](v5_seed_quality_rubric.md) (8 criteria scored 0/1/2: causal coherence, evidence applicability, task independence, substantive solver work, public solvability/leakage, independent acceptance, constructibility, readiness). Always cite field paths and source/probe IDs, and report turns, attempts, review/revision counts, token usage, and any truncation. Do not average away a central contradiction or answer leakage.
 
 ---
 
