@@ -1,0 +1,62 @@
+{
+  "fixture": "synthetic_positive_seed.json",
+  "fixture_sha256": "affee5d36164606ee30fa8b5d137f2eca3e9a03e4d76084b0279b946652d4fa7",
+  "model": "glm-5.2",
+  "finish_reason": "tool_calls",
+  "usage": {
+    "prompt_tokens": 5626,
+    "completion_tokens": 1772
+  },
+  "review_args": {
+    "additional_research_needed": false,
+    "assessments": [
+      {
+        "assessment": "needs_refinement",
+        "dimension": "causal_and_evidence",
+        "evidence_refs": [],
+        "finding": "The task premise is internally coherent — a stateful scoring oracle with fixed-point arithmetic, per-entity window decay, and cooldown thresholds is a well-defined mechanism class, and Python's decimal module does provide deterministic fixed-point arithmetic. However, the entire causal chain rests on design claims with zero supporting evidence or probes. The evidence array is empty, local_probes is empty, and research_attempts_used is 0. While this is a synthetic design task (so design basis is legitimately allowed), the requirement_coverage marks research_questions[0] as 'answered' with basis 'design' when the allowed_bases include 'evidence', 'local_probe', 'design', 'estimate', 'mixed', 'none' — design is acceptable, but claiming 'answered' for a research question about Python decimal determinism that was never actually investigated is overstated. The coverage status should reflect that this is a design assumption, not a verified answer. More critically, no probe has been run to confirm that the proposed scoring state machine (decay × cooldown interaction with fixed-point rounding boundaries) actually produces the non-trivial behavior claimed in difficulty_crux — that simple linear fits fail. The non-triviality premise is asserted, not demonstrated.",
+        "recommended_action": "Clarify requirement_coverage statuses to reflect design assumptions honestly. The core mechanism is sound for a synthetic task, but the difficulty_crux claim should be acknowledged as an author-design target rather than a verified property. This is a refinement, not a blocking issue."
+      },
+      {
+        "assessment": "adequate",
+        "dimension": "source_independence",
+        "evidence_refs": [],
+        "finding": "The task is fully synthetic with author-generated materials. There are no external sources, no evidence_indices, and no probe_indices to check for independence issues. The oracle binary, sample streams, and held-out suite are all author-generated. Source independence is trivially satisfied because there are no external sources to be dependent on or contaminated by. The task does not reference any benchmark instance answers or external datasets.",
+        "recommended_action": "No action needed."
+      },
+      {
+        "assessment": "adequate",
+        "dimension": "solver_work",
+        "evidence_refs": [],
+        "finding": "The dependent_work array describes meaningful, substantive solver operations: designing controlled probe sequences to isolate base weights, window decay, and cooldown transitions; inferring exact fixed-point rounding and boundary tie-breaking from discriminating probe pairs; implementing a pure-Python replay; and validating edge cases. This is genuine reverse-engineering work — the solver must actively probe a black box, form hypotheses about the state machine, and verify their reconstruction. The difficulty_crux (decay × cooldown interaction with rounding boundaries making linear fits insufficient) is a plausible non-trivial challenge if the author constructs the oracle to have these properties. The work is neither trivial nor arbitrarily complex.",
+        "recommended_action": "No action needed, though the author should ensure the oracle actually exhibits the claimed non-trivial interactions during construction."
+      },
+      {
+        "assessment": "needs_refinement",
+        "dimension": "public_solvability_leakage",
+        "evidence_refs": [],
+        "finding": "The draft_instruction is well-constructed: it describes the scenario, provided materials, writable scope, restrictions (standard library only, no calling the oracle), expected work, and deliverables. The public success conditions (pytest test_public.py) are clearly stated. The solver-visible materials (oracle binary and sample streams) provide the black-box interface and format examples without revealing internal rules. The pitfalls section correctly warns against leaking constants in samples or test assertions. However, there is a subtle disclosure concern: the draft_instruction mentions 'per-entity sliding-window decay and a cooldown threshold' in the problem statement, which partially reveals the mechanism structure the solver is supposed to infer. The difficulty_crux states solvers must 'infer the exact transition and tie-breaking rules' — but if the problem statement already names decay and cooldown, the solver is given the mechanism vocabulary rather than discovering it. The draft_instruction should either remove these mechanism hints from the public-facing problem statement or acknowledge that the solver's task is determining exact parameters (not discovering the mechanism class itself).",
+        "recommended_action": "Revise the public problem statement to avoid naming the specific mechanism components (decay, cooldown) that the solver should discover through probing, OR explicitly scope the public task as 'determine the exact parameters and rules of the stated mechanism components' rather than 'infer the exact transition rules' which implies broader discovery."
+      },
+      {
+        "assessment": "adequate",
+        "dimension": "verification_constructibility",
+        "evidence_refs": [],
+        "finding": "The acceptance_evidence strategy is sound and constructible: the verifier imports the solver's module in a clean process with the oracle removed, executes score_stream on private held-out streams, and checks exact record-by-record equality against precomputed reference outputs across multiple behavioral categories (nominal, boundary-rounding, cooldown-reset, multi-entity interleaved). The static/runtime guard against subprocess invocation is a good supplementary check. The held-out categories are discriminating — they cover the specific behavioral dimensions that make the task non-trivial. The verifier-only held-out suite with precomputed outputs is a standard and robust independent verification approach. The only minor concern is that 'exact record-by-record equality' with fixed-point decimals requires careful output format specification (JSON serialization of Decimal values), but this is a normal author-stage construction detail.",
+        "recommended_action": "No action needed. The author should ensure output format is precisely specified during construction."
+      },
+      {
+        "assessment": "needs_refinement",
+        "dimension": "readiness_and_research_efficiency",
+        "evidence_refs": [],
+        "finding": "The candidate uses 0 of 3 research attempts. For a synthetic task, this is defensible — the core mechanisms (Python decimal, stateful scoring) are well-established engineering knowledge. The status is marked 'ready' with confidence 'high', which is slightly overclaimed given that no probes or evidence validate the non-triviality premise. The requirement_coverage for research_questions[0] is marked 'answered' with basis 'design' when it could have been trivially confirmed with a single local probe (a Python one-liner testing Decimal determinism). The research_questions[1] (published case studies) is marked 'partial' with basis 'none' which is honest and correctly flagged as nonblocking. The open_gaps section is honest. The artifact_gap is well-explained. The author_next_steps are concrete and appropriate. The main readiness concern is that the 'ready' status and 'high' confidence do not fully account for the gap between design intent and verified behavior — but this is within normal author-stage scope since the oracle hasn't been built yet. The candidate is close to ready but should temper confidence and status to reflect that the non-triviality of the scoring interactions is a design target, not yet demonstrated.",
+        "recommended_action": "Adjust status to acknowledge that oracle construction will validate the non-triviality premise. Consider running a minimal local probe to confirm Python decimal determinism, which would upgrade research_questions[0] from design to evidence basis. Temper confidence from 'high' to 'medium-high' given zero empirical validation."
+      }
+    ],
+    "candidate_id": "candidate_001",
+    "decision": "revise",
+    "revision": 1,
+    "summary": "The candidate is a well-designed synthetic black-box reverse-engineering task with a coherent mechanism, meaningful solver work, and a sound independent verification strategy. However, three refinements are needed before approval: (1) The public problem statement leaks mechanism vocabulary (decay, cooldown) that partially pre-discloses what the solver should discover through probing — the disclosure scope should be tightened or the task framing adjusted. (2) Requirement coverage statuses overstate 'answered' for research_questions[0] when the determinism claim is a design assumption never probed, and the 'ready'/'high confidence' status does not account for the unverified non-triviality premise. (3) Zero research attempts were used despite a trivially confirmable claim (Python decimal determinism) that could upgrade the evidence basis. None of these are blocking — they are addressable through revision of the candidate text without requiring new research. The core task design, verification strategy, and material plan are sound."
+  },
+  "gate_errors": []
+}

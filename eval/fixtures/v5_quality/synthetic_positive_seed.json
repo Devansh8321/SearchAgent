@@ -1,0 +1,257 @@
+{
+  "charter": {
+    "domain": "systems_verification",
+    "task_family": "deterministic_replay_inference",
+    "search_goal": "Design a CPU-only synthetic task where a solver infers hidden stateful scoring rules from black-box observations and builds an independent deterministic replay.",
+    "required_mechanisms": [
+      "Deterministic event-log state machine with window decay",
+      "Observable black-box oracle CLI for probing",
+      "Held-out event sequences for independent verification"
+    ],
+    "research_questions": [
+      "Which standard Python library primitives guarantee deterministic decimal/fixed-point arithmetic on CPU?",
+      "Are there published case studies of black-box stateful rule inference tasks?"
+    ],
+    "requested_materials": [
+      "Python standard library decimal documentation",
+      "Optional published case study reference"
+    ],
+    "constraints": {
+      "execution_boundary": "single_unprivileged_cpu_sandbox",
+      "gpu": false,
+      "proposed_cpu_limit": 2,
+      "proposed_memory_mib_limit": 1024,
+      "material_kind": "synthetic"
+    }
+  },
+  "payload": {
+    "seed": {
+      "domain": "systems_verification",
+      "title": "Stateful Event-Window Score Replay From Black-Box Oracle",
+      "problem": "A compiled black-box scoring CLI evaluates ordered JSONL event streams using fixed-point decimal arithmetic, per-entity sliding-window decay, and a cooldown threshold. The solver must probe the oracle, infer the exact transition and tie-breaking rules, and implement a standalone Python replay module that matches the oracle on private held-out event streams without invoking the legacy binary.",
+      "draft_instruction": "In `/work`, you are given an executable oracle `/work/bin/score_oracle` and sample event streams under `/work/samples/`. Running `/work/bin/score_oracle --input <file.jsonl>` prints per-event JSON records with an entity score and alert flag. Implement `/work/replay/scorer.py` exposing `score_stream(events)` in pure Python (standard library only) so that its output matches the oracle on arbitrary valid event streams without calling `/work/bin/score_oracle`. Run `pytest /work/tests/test_public.py` to check formatting and sample parity. The verifier will evaluate your module on held-out event streams with `/work/bin/score_oracle` removed."
+    },
+    "status": "ready",
+    "confidence": "high",
+    "rationale": "All mandatory mechanisms and hard constraints are resolved for a pure-Python synthetic design. Deterministic fixed-point arithmetic is grounded in Python's standard library decimal module, and a single-process CPU sandbox requires no external downloads. The optional case-study research question remains partial and is nonblocking.",
+    "task_blueprint": {
+      "professional_goal": "Reverse-engineer an undocumented legacy scoring service from controlled behavioral probes and deliver a clean, deterministic pure-Python replacement.",
+      "initial_state": "Proposed author-built workspace `/work` containing a compiled oracle binary `/work/bin/score_oracle`, sample JSONL streams under `/work/samples/`, an empty editable package `/work/replay/scorer.py`, and a public format/sample test `/work/tests/test_public.py`.",
+      "difficulty_crux": "Simple linear fits fail because per-entity window decay interacts with a cooldown state transition and exact fixed-point rounding boundaries. Solvers must design discriminating probe inputs that isolate decay, cooldown reset, and tie-breaking independently.",
+      "dependent_work": [
+        "Design controlled synthetic event sequences to probe `/work/bin/score_oracle` and isolate base weights, window decay, and cooldown transitions.",
+        "Infer exact fixed-point rounding and boundary tie-breaking rules from discriminating probe pairs.",
+        "Implement `score_stream(events)` in `/work/replay/scorer.py` using deterministic standard-library arithmetic with no calls to the oracle binary.",
+        "Validate edge cases (empty streams, out-of-window resets, simultaneous threshold crossings) against the oracle before submission."
+      ],
+      "deliverables": [
+        "Standalone pure-Python implementation in `/work/replay/scorer.py` exposing `score_stream(events)`."
+      ],
+      "acceptance_evidence": [
+        "Independent verifier imports `/work/replay/scorer.py` in a clean process with `/work/bin/score_oracle` absent and executes `score_stream` on private held-out event streams.",
+        "Exact record-by-record equality against precomputed private reference outputs across nominal, boundary-rounding, cooldown-reset, and multi-entity interleaved streams.",
+        "Static and runtime guard confirming `/work/replay/scorer.py` does not invoke subprocesses or read external binaries."
+      ],
+      "material_kind": "synthetic",
+      "material_rationale": "A self-contained synthetic oracle and held-out stream suite avoids external data dependencies while preserving authentic black-box inference and deterministic replay verification.",
+      "private_answer_materials": [
+        "Oracle reference source used to compile `/work/bin/score_oracle` (withheld from solver image).",
+        "Held-out JSONL event streams and expected output snapshots for verifier-only evaluation."
+      ]
+    },
+    "materials": [
+      {
+        "material_id": "oracle_binary",
+        "origin": "author_generated",
+        "visibility": "solver_visible",
+        "description": "Compiled black-box CLI `/work/bin/score_oracle` implementing the reference stateful scoring rules.",
+        "intended_use": "Solver probes this binary with controlled inputs to infer the underlying rules.",
+        "evidence_indices": [],
+        "probe_indices": []
+      },
+      {
+        "material_id": "sample_streams",
+        "origin": "author_generated",
+        "visibility": "solver_visible",
+        "description": "Small public JSONL event streams under `/work/samples/` illustrating schema and basic behavior.",
+        "intended_use": "Gives the solver valid input format and starter observations without revealing boundary cases.",
+        "evidence_indices": [],
+        "probe_indices": []
+      },
+      {
+        "material_id": "heldout_suite",
+        "origin": "author_generated",
+        "visibility": "verifier_only",
+        "description": "Private held-out JSONL event streams and precomputed expected outputs.",
+        "intended_use": "Evaluates `/work/replay/scorer.py` independently with the oracle binary removed.",
+        "evidence_indices": [],
+        "probe_indices": []
+      }
+    ],
+    "artifacts": [],
+    "artifact_gap": "No external downloadable artifact is required; the oracle binary, sample streams, and held-out verification suite are synthetic author-generated materials.",
+    "evidence": [],
+    "local_probes": [],
+    "requirement_coverage": [
+      {
+        "requirement_ref": "required_mechanisms[0]",
+        "status": "answered",
+        "basis": "design",
+        "assessment": "Defined as a deterministic fixed-point state machine with per-entity window decay and cooldown transitions.",
+        "evidence_indices": [],
+        "probe_indices": [],
+        "gaps": [],
+        "author_work": ["Implement reference state machine and compile oracle binary."]
+      },
+      {
+        "requirement_ref": "required_mechanisms[1]",
+        "status": "answered",
+        "basis": "design",
+        "assessment": "Exposed as `/work/bin/score_oracle --input <file.jsonl>` in the solver workspace.",
+        "evidence_indices": [],
+        "probe_indices": [],
+        "gaps": [],
+        "author_work": ["Package stripped CLI binary under `/work/bin/score_oracle`."]
+      },
+      {
+        "requirement_ref": "required_mechanisms[2]",
+        "status": "answered",
+        "basis": "design",
+        "assessment": "Verifier runs `score_stream` on private held-out streams with the oracle removed.",
+        "evidence_indices": [],
+        "probe_indices": [],
+        "gaps": [],
+        "author_work": ["Generate held-out streams covering decay, cooldown, and rounding boundaries."]
+      },
+      {
+        "requirement_ref": "research_questions[0]",
+        "status": "answered",
+        "basis": "design",
+        "assessment": "Python standard library `decimal.Decimal` with explicit `ROUND_HALF_EVEN` context provides deterministic fixed-point arithmetic across CPU architectures.",
+        "evidence_indices": [],
+        "probe_indices": [],
+        "gaps": [],
+        "author_work": ["Pin exact Decimal precision and rounding mode in the reference oracle."]
+      },
+      {
+        "requirement_ref": "research_questions[1]",
+        "status": "partial",
+        "basis": "none",
+        "assessment": "No external case study was retrieved; optional for a self-contained synthetic design.",
+        "evidence_indices": [],
+        "probe_indices": [],
+        "gaps": ["Optional published case study not retrieved."],
+        "author_work": []
+      },
+      {
+        "requirement_ref": "requested_materials[0]",
+        "status": "answered",
+        "basis": "design",
+        "assessment": "Standard library `decimal` semantics are sufficient without packaging external docs.",
+        "evidence_indices": [],
+        "probe_indices": [],
+        "gaps": [],
+        "author_work": []
+      },
+      {
+        "requirement_ref": "requested_materials[1]",
+        "status": "partial",
+        "basis": "none",
+        "assessment": "Optional case study reference omitted; nonblocking for synthetic construction.",
+        "evidence_indices": [],
+        "probe_indices": [],
+        "gaps": ["Optional case study reference not included."],
+        "author_work": []
+      },
+      {
+        "requirement_ref": "constraints.execution_boundary",
+        "status": "answered",
+        "basis": "supplied",
+        "assessment": "Pure-Python replay and single-binary oracle run in a single unprivileged CPU sandbox.",
+        "evidence_indices": [],
+        "probe_indices": [],
+        "gaps": [],
+        "author_work": ["Verify unprivileged `/work/replay` write permissions in Dockerfile."]
+      },
+      {
+        "requirement_ref": "constraints.gpu",
+        "status": "answered",
+        "basis": "supplied",
+        "assessment": "No GPU required.",
+        "evidence_indices": [],
+        "probe_indices": [],
+        "gaps": [],
+        "author_work": []
+      },
+      {
+        "requirement_ref": "constraints.proposed_cpu_limit",
+        "status": "answered",
+        "basis": "estimate",
+        "assessment": "2 CPU cores are ample for small JSONL event-stream replay.",
+        "evidence_indices": [],
+        "probe_indices": [],
+        "gaps": [],
+        "author_work": []
+      },
+      {
+        "requirement_ref": "constraints.proposed_memory_mib_limit",
+        "status": "answered",
+        "basis": "estimate",
+        "assessment": "1024 MiB RAM is ample for pure-Python replay.",
+        "evidence_indices": [],
+        "probe_indices": [],
+        "gaps": [],
+        "author_work": []
+      },
+      {
+        "requirement_ref": "constraints.material_kind",
+        "status": "answered",
+        "basis": "supplied",
+        "assessment": "Synthetic task with author-generated oracle and held-out streams.",
+        "evidence_indices": [],
+        "probe_indices": [],
+        "gaps": [],
+        "author_work": []
+      }
+    ],
+    "resource_proposal": {
+      "cpu_cores": 2,
+      "memory_mib": 1024,
+      "disk_mib": 512,
+      "runtime_seconds": 120,
+      "gpu_required": false,
+      "basis": "estimate",
+      "rationale": "Pure-Python standard-library replay over small JSONL streams fits well within 2 cores and 1024 MiB RAM.",
+      "evidence_indices": [],
+      "probe_indices": []
+    },
+    "runtime_dependencies": {
+      "apt": [],
+      "pip": ["pytest>=7.0"],
+      "other": [],
+      "rationale": "Solver module uses Python standard library only; pytest is used for public and verifier test execution."
+    },
+    "required_tools": ["python3", "pytest"],
+    "pitfalls": [
+      "Ensure the compiled oracle binary is stripped and removed during verifier execution so solvers cannot shell out to it.",
+      "Do not leak exact decay or rounding constants in `/work/samples/` comments or public test assertions."
+    ],
+    "author_next_steps": [
+      "Implement the reference scoring state machine and compile `/work/bin/score_oracle`.",
+      "Generate public sample streams and private held-out streams with precomputed expected outputs.",
+      "Verify that a naive baseline fails and the reference pure-Python replay passes with the oracle removed."
+    ],
+    "limitations": [
+      "Optional published case-study reference was not retrieved; nonblocking for this synthetic task.",
+      "Target container build and runtime timings are estimated until Author Agent construction."
+    ],
+    "open_gaps": [
+      {
+        "gap": "Optional published case-study reference for black-box stateful inference was not retrieved.",
+        "blocking": false,
+        "requirement_refs": ["research_questions[1]", "requested_materials[1]"],
+        "reason": "The task is a self-contained synthetic design; an external case study is optional and does not block authoring."
+      }
+    ]
+  }
+}

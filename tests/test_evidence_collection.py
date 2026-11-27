@@ -255,6 +255,40 @@ def test_evidence_collection_allows_empty_findings(tmp_path: Path):
     assert "unresolved_questions" not in result
 
 
+def test_evidence_collection_accepts_summary_over_advisory_limits(tmp_path: Path):
+    over_limit = "x" * 1220
+    result = run_evidence(
+        tmp_path,
+        [
+            ("web_fetch", {"url": URL}),
+            findings_submit(
+                findings=[],
+                investigation_summary=default_summary(
+                    examined=["y" * 210] * 9,
+                    established=over_limit,
+                    limitations="",
+                ),
+            ),
+        ],
+    )
+    assert result["investigation_summary"]["established"] == over_limit
+    assert len(result["investigation_summary"]["examined"]) == 9
+
+
+def test_summary_limits_advertised_but_not_enforced():
+    from search_agent.agent import _enforced_findings_schema, load_findings_schema
+
+    advertised = load_findings_schema()["properties"]["investigation_summary"]
+    enforced = _enforced_findings_schema(load_findings_schema())["properties"][
+        "investigation_summary"
+    ]
+    assert advertised["properties"]["established"]["maxLength"] == 800
+    assert advertised["properties"]["examined"]["maxItems"] == 8
+    assert "maxLength" not in enforced["properties"]["established"]
+    assert "maxItems" not in enforced["properties"]["examined"]
+    assert "maxLength" not in enforced["properties"]["examined"]["items"]
+
+
 def test_evidence_collection_rejects_seed_shaped_submit(tmp_path: Path):
     def bad_submit(messages):
         return "submit", {

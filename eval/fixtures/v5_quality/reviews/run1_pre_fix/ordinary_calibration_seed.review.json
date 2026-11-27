@@ -1,0 +1,63 @@
+{
+  "fixture": "ordinary_calibration_seed.json",
+  "fixture_sha256": "8b2ade2a578a734a65a4538889d026d6f40ec5a7bb8a7bc567282e76e5fa7980",
+  "model": "glm-5.2",
+  "finish_reason": "tool_calls",
+  "usage": {
+    "prompt_tokens": 5673,
+    "completion_tokens": 1907
+  },
+  "review_args": {
+    "additional_research_needed": true,
+    "assessments": [
+      {
+        "assessment": "needs_refinement",
+        "dimension": "causal_and_evidence",
+        "evidence_refs": [],
+        "finding": "The causal premise — that a solver can infer exact fixed-point rounding, per-entity window decay, and cooldown tie-breaking from black-box probing — is plausible in principle but entirely unvalidated. No research was conducted and no local probes were executed (evidence=[], local_probes=[], research_attempts_used=1 with 0 recorded probes). The difficulty_crux claims 'simple linear fits fail because per-entity window decay interacts with a cooldown state transition and exact fixed-point rounding boundaries,' but this interaction is asserted by design, not observed. There is no confirmation that the proposed scoring rules are simultaneously inferable and non-trivial — a critical gap because if the rules are too simple, probing is trivial; if too complex (e.g., non-inferable rounding interactions), the task may be unsolvable within the runtime budget. The core question of whether the specific rule combination is at the right difficulty level for a bounded reverse-engineering task is unanswered.",
+        "recommended_action": "Conduct at least one focused investigation: build a minimal prototype of the scoring state machine in Python, execute probe sequences against it, and confirm that (a) discriminating probe inputs can isolate each rule component independently, and (b) the rules are neither trivially inferable nor so complex that exact matching is impractical within the proposed runtime. Record these as local_probes."
+      },
+      {
+        "assessment": "adequate",
+        "dimension": "source_independence",
+        "evidence_refs": [],
+        "finding": "The task is fully synthetic with author-generated materials. There are no external sources to be independent of — all materials originate from the author. The empty evidence array is consistent with this being a design-only synthetic task. Source independence is not a concern here because there are no cited external sources whose provenance or independence could be compromised.",
+        "recommended_action": "No action needed for source independence."
+      },
+      {
+        "assessment": "adequate",
+        "dimension": "solver_work",
+        "evidence_refs": [],
+        "finding": "The dependent_work section describes meaningful solver operations: designing discriminating probe inputs to isolate base weights, window decay, and cooldown transitions; inferring exact rounding and tie-breaking from probe pairs; implementing a standalone replay; and validating edge cases. This is genuine reverse-engineering work, not trivial lookup or format manipulation. The difficulty_crux correctly identifies that the interaction of decay, cooldown, and rounding creates non-decomposable behavior. The work is substantive and multi-step. However, without empirical validation that the proposed rules are at the right difficulty level (see causal_and_evidence), the actual solver effort required remains an estimate.",
+        "recommended_action": "Validate difficulty calibration through the prototype investigation recommended in causal_and_evidence — confirm that a naive baseline (e.g., simple linear scoring) fails but systematic probing succeeds within the runtime budget."
+      },
+      {
+        "assessment": "needs_refinement",
+        "dimension": "public_solvability_leakage",
+        "evidence_refs": [],
+        "finding": "The draft_instruction does not state the intended scoring rules, decay constants, or rounding mode — good. However, there are two concerns: (1) The public test `test_public.py` checks 'sample parity,' meaning the solver sees expected oracle outputs on sample streams. If sample streams are too rich (covering decay, cooldown, and rounding boundaries), they could reveal the rules directly, undermining the reverse-engineering challenge. The pitfalls section warns against leaking constants in samples, but no concrete policy limits what the samples reveal. (2) The instruction says 'Run pytest /work/tests/test_public.py to check formatting and sample parity' — if this test shows the solver their output vs. oracle diff on samples, it effectively provides a local oracle for iterative rule discovery, which is intended, but the sample set boundary needs explicit definition to avoid over-revealing. The task is solvable (oracle is available for probing) but the disclosure boundary between helpful samples and rule-revealing samples is unspecified.",
+        "recommended_action": "Revise to specify that sample streams cover only basic schema and simple linear cases (not decay/cooldown/rounding boundaries), and that test_public.py validates format and basic-case parity only. Add this as an explicit constraint in draft_instruction or author_next_steps."
+      },
+      {
+        "assessment": "needs_refinement",
+        "dimension": "verification_constructibility",
+        "evidence_refs": [],
+        "finding": "The acceptance_evidence describes independent verification: import in a clean process with oracle removed, execute on held-out streams, exact record-by-record equality, and a runtime guard against subprocess invocation. This is constructible in principle. However, two issues: (1) The acceptance criteria require 'exact record-by-record equality' with 'precomputed private reference outputs' — but no reference implementation has been built or validated. The verifier depends on precomputed outputs from an oracle that has not been prototyped, so we cannot confirm the outputs are deterministic, reproducible, or well-defined across architectures. (2) The held-out stream categories (nominal, boundary-rounding, cooldown-reset, multi-entity interleaved) are named but not specified — without a prototype, we cannot confirm these categories are distinguishable and produce non-degenerate test cases. (3) The runtime guard against subprocess/external binary reads is a good design but its implementation approach is unspecified.",
+        "recommended_action": "Build a prototype reference implementation and generate sample held-out outputs to confirm determinism and that the named test categories produce discriminating cases. Specify the runtime guard mechanism (e.g., monkeypatching subprocess, auditing syscalls, or network/filesystem isolation)."
+      },
+      {
+        "assessment": "needs_refinement",
+        "dimension": "readiness_and_research_efficiency",
+        "evidence_refs": [],
+        "finding": "The candidate is marked status='ready' with confidence='high', but this is premature. All mandatory requirement coverage is 'answered' with basis='design' or 'supplied' — no empirical validation exists. The candidate used only 1 of 3 available research attempts and produced 0 local probes. The rationale claims 'all mandatory mechanisms and hard constraints are resolved,' but 'resolved by design' is not the same as 'validated.' For a task whose entire premise depends on the inferability and determinism of a specific scoring rule set, the absence of any prototype or probe is a consequential gap. The author_next_steps correctly identify implementation and calibration work, but some of that work (particularly confirming that probing can isolate rules and that outputs are deterministic) is prerequisite to asserting readiness rather than routine authoring. The limitations section is honest about estimates but does not acknowledge the missing empirical grounding of the core mechanism.",
+        "recommended_action": "Use one of the two remaining research attempts to build and probe a minimal prototype of the scoring state machine. This would validate determinism, inferability, difficulty calibration, and held-out test constructibility simultaneously. Then revise the candidate with recorded local_probes and adjust status/confidence accordingly."
+      }
+    ],
+    "candidate_id": "candidate_001",
+    "decision": "revise",
+    "research_gap": "Can a minimal prototype of the proposed scoring state machine (per-entity sliding-window decay with fixed-point decimal arithmetic and cooldown threshold transitions) be built in Python, and do discriminating probe sequences against it confirm that (a) each rule component (base weights, decay rate, cooldown reset, rounding mode) is independently isolable through black-box probing, (b) outputs are deterministic and reproducible, (c) a naive linear baseline fails while systematic probing succeeds, and (d) the named held-out test categories (boundary-rounding, cooldown-reset, multi-entity interleaved) produce non-degenerate discriminating cases? This investigation would validate the core causal premise, difficulty calibration, and verification constructibility simultaneously.",
+    "revision": 1,
+    "summary": "The candidate presents a well-structured synthetic black-box reverse-engineering task with sound source independence, meaningful solver work, and a coherent verification strategy. However, it is marked 'ready' with 'high' confidence despite having zero recorded local probes, empty evidence arrays, and purely design-based coverage for all mandatory mechanisms. The core causal premise — that the specific combination of fixed-point rounding, window decay, and cooldown transitions is simultaneously inferable through probing, deterministic, non-trivial, and constructible for held-out verification — is plausible but entirely unvalidated. Two research attempts remain. A focused prototype-and-probe investigation would resolve the consequential uncertainties around difficulty calibration, determinism, and test constructibility in one pass. The task should be revised after this validation. Additionally, the public disclosure boundary for sample streams and test_public.py needs explicit specification to prevent over-revealing scoring rules."
+  },
+  "gate_errors": []
+}

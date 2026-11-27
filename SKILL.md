@@ -5,9 +5,17 @@ description: Run a research sub-agent that searches GitHub issues, Stack Overflo
 
 # search-agent
 
-`search-agent` runs one research task and writes a run directory. It accepts a
-result only when every evidence quote occurs verbatim in a source it stored.
-It checks nothing else: you judge whether the answer fits the task.
+`search-agent` runs one research task and writes a run directory, or verifies a
+saved run directory / supervised campaign output. It accepts a result only when
+every evidence quote occurs verbatim in a stored source and (in `v5a`/`v5`)
+every local probe quote matches a captured sandbox execution output. It checks
+provenance and structure, not scientific correctness: you still judge whether
+the answer fits the task.
+
+For full-V5 supervised multi-run campaigns (Planner charter → sequential
+research → draft → quality review → finalize), use
+`scripts/smoke_v5_supervisor.py` or `search_agent.run_supervisor` — see
+`docs/usage.md` and `docs/architecture.md`.
 
 Run every command from the directory that holds this file.
 
@@ -36,9 +44,13 @@ than a few runs.
 ```bash
 .venv/bin/search-agent run "<task>" \
     --out runs/<new-name> --model <model> \
+    [--purpose {task_seed,evidence_collection}] [--contract-version {v4,v5a,v5}] \
     [--answer-schema <schema.json>] [--sandbox] \
     [--block <text>]... [--max-searches 10] [--max-reads 15]
 .venv/bin/search-agent verify runs/<new-name>
+# Or verify a supervised campaign output JSON:
+.venv/bin/search-agent verify runs/smoke-v5/results/<campaign-id>.json \
+    --campaigns-dir runs/smoke-v5/campaigns
 ```
 
 - `--out` must be a new directory for every run. A directory that holds a

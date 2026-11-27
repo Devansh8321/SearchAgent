@@ -1,0 +1,27 @@
+{
+  "domain": "ml_inference",
+  "task_family": "black_box_risk_scorer_reconstruction",
+  "search_goal": "Design a CPU-only synthetic task where a solver reconstructs a black-box tabular risk scorer under strict calibration, monotonicity, and latency constraints.",
+  "required_mechanisms": [
+    "Deterministic black-box oracle scorer exposed via CLI or local library",
+    "Calibration and threshold consistency across held-out risk tiers",
+    "Monotonicity invariants over ordered domain risk factors",
+    "Strict inference latency and memory budget on CPU"
+  ],
+  "research_questions": [
+    "Which calibration metrics and tolerance bands robustly separate faithful reconstructions from shortcuts?",
+    "What synthetic feature distributions expose edge-case threshold behavior without overfitting?",
+    "Which lightweight Python numerical libraries are suitable for deterministic CPU scoring?"
+  ],
+  "requested_materials": [
+    "Synthetic training/validation feature specification",
+    "Calibration and monotonicity verification reference literature"
+  ],
+  "constraints": {
+    "execution_boundary": "single_unprivileged_cpu_sandbox",
+    "gpu": false,
+    "material_kind": "synthetic",
+    "proposed_cpu_limit": 2,
+    "proposed_memory_mib_limit": 2048
+  }
+}

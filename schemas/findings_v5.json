@@ -1,0 +1,68 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["findings", "local_probes", "investigation_summary"],
+  "properties": {
+    "findings": {
+      "type": "array",
+      "description": "Source-supported observations from registered web_fetch, search_evidence, or read_sandbox_file sources. May be empty.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["claim", "source_id", "quote"],
+        "properties": {
+          "claim": {"type": "string", "minLength": 1},
+          "source_id": {"type": "string", "minLength": 1},
+          "quote": {"type": "string", "minLength": 1}
+        }
+      }
+    },
+    "local_probes": {
+      "type": "array",
+      "description": "Claims supported by exact contiguous output quotations from successfully completed bash executions (exit_code=0) in this run. May be empty.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["execution_id", "output_quote", "claim", "limitations"],
+        "properties": {
+          "execution_id": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Host-assigned execution_id returned by bash (e.g. exec_000001)."
+          },
+          "output_quote": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Exact contiguous substring from one retained output segment of that execution. Whitespace and line breaks must match verbatim."
+          },
+          "claim": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Specific factual observation supported by the quoted execution output and experimental conditions."
+          },
+          "limitations": {
+            "type": "array",
+            "minItems": 1,
+            "items": {"type": "string", "minLength": 1},
+            "description": "Explicit scope and environment limitations (e.g., sandbox-only observation, small scale, does not guarantee target image behavior)."
+          }
+        }
+      }
+    },
+    "investigation_summary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["examined", "established", "limitations"],
+      "description": "Planning metadata for the supervisor; not citable evidence.",
+      "properties": {
+        "examined": {
+          "type": "array",
+          "maxItems": 8,
+          "items": {"type": "string", "maxLength": 200}
+        },
+        "established": {"type": "string", "maxLength": 800},
+        "limitations": {"type": "string", "maxLength": 800}
+      }
+    }
+  }
+}

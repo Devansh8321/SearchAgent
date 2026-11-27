@@ -11,12 +11,48 @@ from typing import Any
 OUTCOMES = frozenset(
     {
         "seed_accepted",
+        "findings_accepted",
         "max_turns_exhausted",
         "no_accepted_submission",
         "error",
         "interrupted",
     }
 )
+
+CONTRACT_VERSIONS = frozenset({"v4", "v5a", "v5"})
+_CONTRACT_ALIASES = {
+    "v4": "v4",
+    "4.0": "v4",
+    "v5a": "v5a",
+    "5.0-alpha": "v5a",
+    "v5": "v5",
+    "5.0": "v5",
+}
+_OUTPUT_CONTRACT_VERSION = {
+    "v4": "4.0",
+    "v5a": "5.0-alpha",
+    "v5": "5.0",
+}
+
+
+def normalize_contract_version(version: str | None) -> str:
+    """Normalize an explicit contract version selector to 'v4', 'v5a', or 'v5'."""
+    if version is None:
+        return "v4"
+    key = str(version).strip().lower()
+    if key not in _CONTRACT_ALIASES:
+        raise ValueError(
+            f"unknown contract_version {version!r}; expected one of {sorted(CONTRACT_VERSIONS)}"
+        )
+    return _CONTRACT_ALIASES[key]
+
+
+def is_v5_contract(version: str | None) -> bool:
+    return normalize_contract_version(version) in {"v5a", "v5"}
+
+
+def output_contract_version(version: str | None) -> str:
+    return _OUTPUT_CONTRACT_VERSION[normalize_contract_version(version)]
 
 
 def new_run_id() -> str:

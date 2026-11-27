@@ -6,12 +6,14 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 
+import pytest
 from openai.types.chat import ChatCompletion
 
 from search_agent.agent import (
     FINALIZE_NOTICE,
     FINALIZE_TOOL_REJECT,
     TRUNCATED_SUBMIT_RECOVERY,
+    ResearchError,
     _finalize_turn_count,
     _malformed_tool_args_reply,
     research,
@@ -237,11 +239,12 @@ def _valid_legacy_finish() -> dict:
     }
 
 
-def test_supervisor_finish_only_after_budget_exhaustion(tmp_path: Path):
+def test_supervisor_removes_only_conduct_research_after_run_budget(tmp_path: Path):
     client = RecordingSupervisor(
         [
             ("conduct_research", {"brief": "discover"}),
-            # Budget is spent: discovery and search are no longer offered or executed.
+            # Run budget is spent: conduct_research is removed, search stays usable.
+            ("conduct_research", {"brief": "too many"}),
             ("search_campaign_evidence", {"query": "anything"}),
             # Schema-invalid finish: rejected with a correction instruction.
             ("finish_campaign", {}),
@@ -250,13 +253,14 @@ def test_supervisor_finish_only_after_budget_exhaustion(tmp_path: Path):
     )
     out = run_supervisor(
         "obj",
-        campaign_id="finish-only",
+        campaign_id="post-run-budget",
         model="fake",
         client=client,
         conduct_research=lambda brief: _envelope(brief),
+        search_evidence_fn=lambda q, k: [{"quote": "hit", "query": q}],
         max_research_runs=1,
         max_supervisor_turns=6,
-        checkpoint_path=tmp_path / "fo.checkpoint.json",
+        checkpoint_path=tmp_path / "prb.checkpoint.json",
     )
 
     assert client.tool_sets[0] == [
@@ -264,14 +268,90 @@ def test_supervisor_finish_only_after_budget_exhaustion(tmp_path: Path):
         "search_campaign_evidence",
         "finish_campaign",
     ]
-    assert client.tool_sets[1:] == [["finish_campaign"]] * 3
+    assert client.tool_sets[1:] == [["search_campaign_evidence", "finish_campaign"]] * 4
 
     tool_msgs = [json.loads(m["content"]) for m in out["transcript"] if m["role"] == "tool"]
-    blocked = [m for m in tool_msgs if "only available tool" in str(m.get("error", ""))]
+    blocked = [
+        m
+        for m in tool_msgs
+        if "available tools: search_campaign_evidence" in str(m.get("error", ""))
+    ]
     assert len(blocked) == 1 and blocked[0]["ok"] is False
+    search_hits = [m for m in tool_msgs if m.get("ok") is True and "results" in m]
+    assert len(search_hits) == 1 and search_hits[0]["results"][0]["quote"] == "hit"
     rejected = [m for m in tool_msgs if m.get("ok") is False and "correction" in m]
     assert rejected, "schema-invalid finish should carry a correction instruction"
     assert out["result"]["status"] == "incomplete_budget"
+
+
+def test_supervisor_forced_finalization_after_turn_budget(tmp_path: Path):
+    """After max_supervisor_turns, only finish_campaign is exposed for 1 + 2 turns."""
+    client = RecordingSupervisor(
+        [
+            ("conduct_research", {"brief": "discover"}),  # turn 1 (normal)
+            ("search_campaign_evidence", {"query": "q"}),  # turn 2 (normal; exhausts budget)
+            ("finish_campaign", {}),  # turn 3 (forced initial)
+            ("finish_campaign", {}),  # turn 4 (forced correction 1)
+            ("finish_campaign", _valid_legacy_finish()),  # turn 5 (forced correction 2)
+        ]
+    )
+    out = run_supervisor(
+        "obj",
+        campaign_id="forced-finalize",
+        model="fake",
+        client=client,
+        conduct_research=lambda brief: _envelope(brief),
+        max_research_runs=1,
+        max_supervisor_turns=2,
+        checkpoint_path=tmp_path / "ff.checkpoint.json",
+    )
+
+    assert client.tool_sets[0] == [
+        "conduct_research",
+        "search_campaign_evidence",
+        "finish_campaign",
+    ]
+    assert client.tool_sets[1] == ["search_campaign_evidence", "finish_campaign"]
+    assert client.tool_sets[2:] == [["finish_campaign"]] * 3
+    assert out["usage"]["turns"] == 5
+    assert out["result"]["status"] == "incomplete_budget"
+
+
+def test_supervisor_forced_finalization_rejects_other_tools_and_caps_at_three_turns(
+    tmp_path: Path,
+):
+    client = RecordingSupervisor(
+        [
+            ("conduct_research", {"brief": "discover"}),  # turn 1 (normal)
+            ("search_campaign_evidence", {"query": "blocked"}),  # turn 2 (forced 1)
+            ("finish_campaign", {}),  # turn 3 (forced 2)
+            ("finish_campaign", {}),  # turn 4 (forced 3 -> exhausted)
+        ]
+    )
+    with pytest.raises(ResearchError, match="last validation errors"):
+        run_supervisor(
+            "obj",
+            campaign_id="forced-exhaust",
+            model="fake",
+            client=client,
+            conduct_research=lambda brief: _envelope(brief),
+            max_research_runs=1,
+            max_supervisor_turns=1,
+            checkpoint_path=tmp_path / "fe.checkpoint.json",
+        )
+    assert client.tool_sets[1:] == [["finish_campaign"]] * 3
+    assert (tmp_path / "fe.checkpoint.json").is_file()
+
+
+def test_malformed_finish_campaign_reminder_uses_v4_fields():
+    from search_agent.supervisor import _malformed_supervisor_tool_args
+
+    reply = _malformed_supervisor_tool_args("finish_campaign", mode="planner")
+    assert reply["ok"] is False
+    assert "requirement_coverage" in reply["error"]
+    assert "construction_direction" in reply["error"]
+    assert "candidate_direction" not in reply["error"]
+    assert "supporting_refs" not in reply["error"]
 
 
 def test_finalize_allows_registering_an_inspected_sandbox_file(tmp_path: Path):

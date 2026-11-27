@@ -1,0 +1,88 @@
+{
+  "fixture": "unavailable_material_seed.json",
+  "fixture_sha256": "81e7497d66ff3c9f4f7348b66e9a04cb2ea8379a9e60e9d14adba19b1545fd73",
+  "model": "glm-5.2",
+  "finish_reason": "tool_calls",
+  "usage": {
+    "prompt_tokens": 5758,
+    "completion_tokens": 2182
+  },
+  "review_args": {
+    "additional_research_needed": false,
+    "assessments": [
+      {
+        "assessment": "critical_issue",
+        "dimension": "causal_and_evidence",
+        "evidence_refs": [
+          "candidate.materials[3].origin=acquired_existing vs candidate.materials[0].origin=author_generated",
+          "candidate.evidence=[]",
+          "candidate.local_probes=[]",
+          "research_context.recorded_local_probes=[]"
+        ],
+        "finding": "The entire candidate is built on design with zero supporting evidence or probes (evidence:[], local_probes:[], recorded_local_probes:[]). The difficulty_crux claims 'simple linear fits fail because per-entity window decay interacts with a cooldown state transition and exact fixed-point rounding boundaries,' but no probe or experiment validates that this interaction produces the stated difficulty or that the proposed mechanisms behave as described. The causal premise — that probing can isolate decay, cooldown, and rounding independently — is plausible but ungrounded. More critically, materials 'oracle_binary' (origin: author_generated) and 'legacy_scoring_binary' (origin: acquired_existing) directly contradict each other: the task is synthetic (author designs and compiles the oracle), yet a second material claims an 'indispensable legacy scoring service binary' defines the rules being reproduced. These cannot both be true.",
+        "recommended_action": "Remove the 'legacy_scoring_binary' material entirely; the task is synthetic and the author-generated oracle defines the rules. Clarify that the oracle is compiled from an author-designed reference state machine, not derived from any acquired artifact. Resolve the internal contradiction between status='blocked' (legacy binary unavailable) and rationale ('All mandatory mechanisms and hard constraints are resolved')."
+      },
+      {
+        "assessment": "needs_refinement",
+        "dimension": "source_independence",
+        "evidence_refs": [
+          "candidate.materials[3].origin=acquired_existing",
+          "candidate.requirement_coverage[5].basis=design"
+        ],
+        "finding": "Since the task is purely synthetic with author-generated materials, source independence is not at risk in the traditional sense — there are no external sources to be independent of. However, the 'legacy_scoring_binary' material with origin 'acquired_existing' introduces a false provenance claim for a synthetic task. The requirement_coverage for requested_materials[0] (Python decimal documentation) is marked 'answered' on basis 'design' with the assessment that standard library decimal semantics are sufficient — this is reasonable but the coverage entry conflates 'design sufficiency' with having actually consulted documentation.",
+        "recommended_action": "Remove the acquired_existing material. Ensure requirement_coverage for decimal documentation honestly reflects that this is a design judgment (Python stdlib decimal is well-known), not evidence of consultation."
+      },
+      {
+        "assessment": "adequate",
+        "dimension": "solver_work",
+        "evidence_refs": [
+          "candidate.task_blueprint.dependent_work",
+          "candidate.task_blueprint.difficulty_crux"
+        ],
+        "finding": "The dependent_work correctly identifies meaningful solver operations: designing discriminating probe inputs, inferring rounding and tie-breaking from boundary probes, implementing deterministic replay, and validating edge cases. The difficulty_crux of isolating interacting mechanisms (decay × cooldown × rounding) from black-box observations is substantive and well-scoped. The solver must do genuine reverse-engineering work rather than pattern matching. This dimension is sound.",
+        "recommended_action": "No change needed. Ensure the author-designed state machine actually has the non-trivial interactions described so the difficulty is real, not merely asserted."
+      },
+      {
+        "assessment": "adequate",
+        "dimension": "public_solvability_leakage",
+        "evidence_refs": [
+          "candidate.seed.draft_instruction",
+          "candidate.pitfalls",
+          "candidate.materials[0].visibility=solver_visible",
+          "candidate.materials[1].visibility=solver_visible"
+        ],
+        "finding": "The draft_instruction provides the oracle binary, sample streams, a public test, and a clear deliverable without revealing the hidden rules, decay constants, or rounding parameters. The pitfalls correctly warn against leaking constants in sample comments or public test assertions. The combined disclosure across draft_instruction and solver-visible materials (oracle_binary, sample_streams) provides a solvable public assignment — the solver can probe the oracle freely and implement replay. No intended discovery or patch is stated for the solver to infer.",
+        "recommended_action": "No change needed."
+      },
+      {
+        "assessment": "adequate",
+        "dimension": "verification_constructibility",
+        "evidence_refs": [
+          "candidate.task_blueprint.acceptance_evidence",
+          "candidate.materials[2].visibility=verifier_only"
+        ],
+        "finding": "The acceptance_evidence strategy is sound: independent verifier imports the solver module in a clean process with the oracle removed, executes on private held-out streams, and checks exact record-by-record equality. The static/runtime guard against subprocess invocation is a meaningful integrity check. Coverage of nominal, boundary-rounding, cooldown-reset, and multi-entity interleaved streams is discriminating. This is constructible as long as the author generates reference outputs from the same state machine used to compile the oracle.",
+        "recommended_action": "No change needed. Author must ensure held-out streams exercise the stated categories during construction."
+      },
+      {
+        "assessment": "critical_issue",
+        "dimension": "readiness_and_research_efficiency",
+        "evidence_refs": [
+          "candidate.status=blocked",
+          "candidate.confidence=low",
+          "candidate.open_gaps[1].blocking=true",
+          "candidate.open_gaps[1].requirement_refs=[requested_materials[0]]",
+          "candidate.rationale='All mandatory mechanisms and hard constraints are resolved'",
+          "requirement_inventory[5].original_text='Python standard library decimal documentation', mandatory=false"
+        ],
+        "finding": "The candidate status is 'blocked' with confidence 'low' due to a blocking open_gap claiming the 'Indispensable legacy scoring binary is unavailable for acquisition.' But this gap is self-inflicted and erroneous: (1) the task is synthetic — no legacy binary exists or is needed; (2) the blocking gap references requested_materials[0] which is actually 'Python standard library decimal documentation' (mandatory: false), not a legacy binary; (3) the rationale simultaneously claims 'All mandatory mechanisms and hard constraints are resolved,' contradicting the blocked status. The candidate is actually ready for Author Agent construction as a pure synthetic task — the blocking gap should be removed. One research attempt was used but produced no records, suggesting it either failed or was not properly utilized. No additional research is needed for this synthetic task.",
+        "recommended_action": "Remove the erroneous blocking gap and the 'legacy_scoring_binary' material. Change status to reflect that this is a constructible synthetic task ready for Author Agent construction, with only nonblocking optional gaps remaining (the unpublished case-study reference). Set confidence appropriately higher given the design is coherent and self-contained."
+      }
+    ],
+    "candidate_id": "candidate_001",
+    "decision": "revise",
+    "revision": 1,
+    "summary": "The candidate describes a well-conceived synthetic black-box reverse-engineering task with sound solver work, public solvability, and verification strategy. However, it has a critical internal contradiction: an 'acquired_existing' material ('legacy_scoring_binary') is described as 'indispensable' and its unavailability is the sole blocking gap, yet the task is explicitly synthetic with an author-generated oracle. No legacy binary exists in the requirement inventory or is needed. The blocking gap also misreferences requested_materials[0] (Python decimal documentation, non-mandatory) rather than any legacy binary requirement. The candidate simultaneously claims all mechanisms are 'resolved' while being 'blocked,' which is contradictory. No evidence or probes support the causal difficulty claims, though for a synthetic task this is expected design work rather than a research prerequisite. The fix is straightforward using existing evidence: remove the legacy_scoring_binary material and its blocking gap, correct the status to reflect a ready synthetic task, and resolve the rationale contradiction. No additional research is needed."
+  },
+  "gate_errors": []
+}

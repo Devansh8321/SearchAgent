@@ -3,16 +3,18 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from .agent import ResearchError, research
 from .campaign import CampaignCatalog
 from .embeddings import Embedder
 from .evidence_retrieval import EvidenceRetrievalMode, resolve_evidence_retrieval
 from .outcome import build_run_outcome
-from .run_meta import new_run_id
+from .probes import ExecutionError
+from .run_meta import new_run_id, normalize_contract_version
 from .sandbox import DEFAULT_IMAGE, Sandbox
 from .sources import SourceError
 
@@ -20,6 +22,8 @@ _log = logging.getLogger(__name__)
 
 ConductResearch = Callable[[str], dict[str, Any]]
 SearchEvidenceFn = Callable[[str, int], list[dict[str, Any]]]
+GetResearchRecordFn = Callable[..., dict[str, Any]]
+ListResearchRecordsFn = Callable[..., dict[str, Any]]
 
 BRIEF_DISPLAY_CHARS = 250
 SUMMARY_DISPLAY_CHARS = 500
@@ -71,6 +75,9 @@ def format_campaign_context(
                         )
                 else:
                     lines.append("    Outcome: completed (no investigation_summary on record).")
+                probes = env.get("local_probes") or []
+                if probes:
+                    lines.append(f"    Accepted local probes: {len(probes)}")
             else:
                 err = env.get("error") or {}
                 kind = err.get("kind") if isinstance(err, dict) else None
@@ -85,6 +92,11 @@ def format_campaign_context(
                     lines.append(
                         "    Attachment failed; do not assume prior sources are searchable."
                     )
+            exec_total = int(
+                env.get("executions_total") or len(env.get("executions_recorded") or [])
+            )
+            if exec_total:
+                lines.append(f"    Recorded sandbox executions: {exec_total}")
     if source_inventory_text:
         lines.append(source_inventory_text.rstrip())
     elif prior_envelopes and library_attached:
@@ -127,6 +139,7 @@ def make_conduct_research(
     use_sandbox: bool = False,
     sandbox_image: str = DEFAULT_IMAGE,
     planner_charter: dict[str, Any] | None = None,
+    contract_version: str = "v4",
 ) -> ConductResearch:
     """Build an awaited conduct_research callback for ``run_supervisor``.
 
@@ -141,6 +154,7 @@ def make_conduct_research(
     """
     campaigns_dir = Path(campaigns_dir)
     runs_dir = Path(runs_dir)
+    norm_version = normalize_contract_version(contract_version)
     kwargs = dict(research_kwargs or {})
     if "sandbox" in kwargs:
         raise ValueError(
@@ -210,6 +224,7 @@ def make_conduct_research(
                         sandbox=sandbox,
                         planner_charter=planner_charter,
                         campaign_context=campaign_context_arg,
+                        contract_version=norm_version,
                         **kwargs,
                         provider_log_prefix=provider_log_prefix,
                     )
@@ -231,7 +246,11 @@ def make_conduct_research(
                 return outcome
             except Exception as exc:
                 _log.exception("conduct_research failed for %s", run_id)
-                if (out_dir / "run.json").is_file() or (out_dir / "sources").is_dir():
+                if (
+                    (out_dir / "run.json").is_file()
+                    or (out_dir / "sources").is_dir()
+                    or (out_dir / "executions").is_dir()
+                ):
                     attached = _attach_if_possible(catalog, campaign_id, run_id, out_dir)
                     outcome = build_run_outcome(
                         brief=brief,
@@ -323,3 +342,75 @@ def make_search_campaign_evidence_fn(
             catalog.close()
 
     return search
+
+
+def make_get_research_record_fn(
+    *,
+    campaign_id: str,
+    campaigns_dir: Path,
+) -> GetResearchRecordFn:
+    """Read-only campaign-scoped exact lookup callback for ``get_research_record``."""
+    campaigns_dir = Path(campaigns_dir)
+
+    def get_record(
+        run_id: str,
+        record_type: str,
+        record_id: str,
+        *,
+        segment_index: int = 0,
+        offset: int | None = None,
+        max_chars: int = 12_000,
+    ) -> dict[str, Any]:
+        catalog = CampaignCatalog(campaigns_dir)
+        try:
+            try:
+                rec = catalog.get_research_record(
+                    campaign_id,
+                    run_id,
+                    record_type,
+                    record_id,
+                    segment_index=segment_index,
+                    offset=offset,
+                    max_chars=max_chars,
+                )
+                return {"ok": True, "record": rec}
+            except (SourceError, ExecutionError) as exc:
+                return {"ok": False, "error": str(exc)}
+        finally:
+            catalog.close()
+
+    return get_record
+
+
+def make_list_research_records_fn(
+    *,
+    campaign_id: str,
+    campaigns_dir: Path,
+) -> ListResearchRecordsFn:
+    """Read-only campaign-scoped bounded discovery callback for ``list_research_records``."""
+    campaigns_dir = Path(campaigns_dir)
+
+    def list_records(
+        *,
+        run_id: str | None = None,
+        record_type: str | None = None,
+        limit: int = 25,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        catalog = CampaignCatalog(campaigns_dir)
+        try:
+            try:
+                page = catalog.list_research_records(
+                    campaign_id,
+                    run_id=run_id,
+                    record_type=record_type,
+                    limit=limit,
+                    offset=offset,
+                )
+                return {"ok": True, **page}
+            except (SourceError, ExecutionError) as exc:
+                return {"ok": False, "error": str(exc)}
+        finally:
+            catalog.close()
+
+    return list_records

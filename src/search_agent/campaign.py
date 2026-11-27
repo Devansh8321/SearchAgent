@@ -16,11 +16,19 @@ from .evidence_retrieval import (
     reciprocal_rank_fusion,
     resolve_evidence_retrieval,
 )
+from .probes import (
+    EXECUTION_ID_RE,
+    ExecutionError,
+    load_execution_index,
+    read_execution_snapshot,
+)
 from .run_meta import load_run_manifest, utc_now
 from .sources import SourceError, SourceStore, read_source
 
 # workspace: origins are not auto-indexed as independent campaign evidence.
 _WORKSPACE_ORIGIN = re.compile(r"^workspace:", re.IGNORECASE)
+_SOURCE_ID_RE = re.compile(r"^src_\d{6}$")
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 PASSAGE_LINES = 40
 PASSAGE_OVERLAP = 5
 PASSAGE_WARN_CHARS = 8_000
@@ -71,6 +79,31 @@ def _init_schema(conn: sqlite3.Connection) -> None:
             captured_at TEXT NOT NULL,
             text_path TEXT NOT NULL,
             PRIMARY KEY (run_id, source_id),
+            FOREIGN KEY (run_id) REFERENCES runs(run_id)
+        );
+        CREATE TABLE IF NOT EXISTS execution_records (
+            run_id TEXT NOT NULL,
+            execution_id TEXT NOT NULL,
+            tool_call_id TEXT,
+            command TEXT NOT NULL,
+            workdir TEXT,
+            status TEXT NOT NULL,
+            exit_code INTEGER,
+            timed_out INTEGER DEFAULT 0,
+            infra_error TEXT,
+            started_at TEXT,
+            duration_ms INTEGER DEFAULT 0,
+            sandbox_env_json TEXT,
+            snapshot_sha256 TEXT NOT NULL,
+            snapshot_path TEXT NOT NULL,
+            total_bytes INTEGER DEFAULT 0,
+            retained_bytes INTEGER DEFAULT 0,
+            omitted_bytes INTEGER DEFAULT 0,
+            capture_truncated INTEGER DEFAULT 0,
+            preview_truncated INTEGER DEFAULT 0,
+            segment_count INTEGER DEFAULT 0,
+            output_preview TEXT,
+            PRIMARY KEY (run_id, execution_id),
             FOREIGN KEY (run_id) REFERENCES runs(run_id)
         );
         CREATE VIRTUAL TABLE IF NOT EXISTS passages USING fts5(
@@ -166,7 +199,85 @@ class CampaignCatalog:
             (campaign_id, run_id, utc_now()),
         )
         self._conn.commit()
-        self._index_run_sources(campaign_id, run_id, Path(row["out_dir"]))
+        out_dir = Path(row["out_dir"])
+        self._index_run_sources(campaign_id, run_id, out_dir)
+        self._index_run_executions(campaign_id, run_id, out_dir)
+
+    def _index_run_executions(self, _campaign_id: str, run_id: str, out_dir: Path) -> None:
+        """Register host execution records from ``executions/index.jsonl`` (never FTS/FAISS)."""
+        exec_root = (out_dir / "executions").resolve()
+        index_path = exec_root / "index.jsonl"
+        if not index_path.is_file():
+            return
+        for line in index_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                rec = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            eid = str(rec.get("execution_id") or "")
+            sha = str(rec.get("snapshot_sha256") or "").strip().lower()
+            if not EXECUTION_ID_RE.fullmatch(eid) or not _SHA256_RE.fullmatch(sha):
+                continue
+            snap_path = (exec_root / f"{sha}.json").resolve()
+            if not snap_path.is_relative_to(exec_root) or not snap_path.is_file():
+                continue
+            self._conn.execute(
+                """
+                INSERT INTO execution_records(
+                  run_id, execution_id, tool_call_id, command, workdir, status,
+                  exit_code, timed_out, infra_error, started_at, duration_ms,
+                  sandbox_env_json, snapshot_sha256, snapshot_path, total_bytes,
+                  retained_bytes, omitted_bytes, capture_truncated,
+                  preview_truncated, segment_count, output_preview
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                ON CONFLICT(run_id, execution_id) DO UPDATE SET
+                  tool_call_id=excluded.tool_call_id,
+                  command=excluded.command,
+                  workdir=excluded.workdir,
+                  status=excluded.status,
+                  exit_code=excluded.exit_code,
+                  timed_out=excluded.timed_out,
+                  infra_error=excluded.infra_error,
+                  started_at=excluded.started_at,
+                  duration_ms=excluded.duration_ms,
+                  sandbox_env_json=excluded.sandbox_env_json,
+                  snapshot_sha256=excluded.snapshot_sha256,
+                  snapshot_path=excluded.snapshot_path,
+                  total_bytes=excluded.total_bytes,
+                  retained_bytes=excluded.retained_bytes,
+                  omitted_bytes=excluded.omitted_bytes,
+                  capture_truncated=excluded.capture_truncated,
+                  preview_truncated=excluded.preview_truncated,
+                  segment_count=excluded.segment_count,
+                  output_preview=excluded.output_preview
+                """,
+                (
+                    run_id,
+                    eid,
+                    str(rec.get("tool_call_id") or ""),
+                    str(rec.get("command") or ""),
+                    str(rec.get("workdir") or "/work"),
+                    str(rec.get("status") or "infra_error"),
+                    rec.get("exit_code"),
+                    1 if rec.get("timed_out") else 0,
+                    rec.get("infra_error"),
+                    str(rec.get("started_at") or ""),
+                    int(rec.get("duration_ms") or 0),
+                    json.dumps(rec.get("sandbox_env") or {}, ensure_ascii=False),
+                    sha,
+                    str(snap_path),
+                    int(rec.get("total_bytes") or 0),
+                    int(rec.get("retained_bytes") or 0),
+                    int(rec.get("omitted_bytes") or 0),
+                    1 if rec.get("capture_truncated") else 0,
+                    1 if rec.get("preview_truncated") else 0,
+                    int(rec.get("segment_count") or 0),
+                    str(rec.get("output_preview") or ""),
+                ),
+            )
+        self._conn.commit()
 
     def _eligible(self, record: dict[str, Any]) -> bool:
         kind = record.get("kind")
@@ -837,6 +948,382 @@ class CampaignCatalog:
             if len(results) >= want:
                 break
         return results, note_mode
+
+    def _assert_campaign_run(self, campaign_id: str, run_id: str) -> Path:
+        """Verify run_id is attached to campaign_id and return its host out_dir."""
+        row = self._conn.execute(
+            """
+            SELECT r.out_dir AS out_dir
+            FROM campaign_runs cr
+            JOIN runs r ON r.run_id = cr.run_id
+            WHERE cr.campaign_id = ? AND cr.run_id = ?
+            """,
+            (campaign_id, run_id),
+        ).fetchone()
+        if row is None:
+            raise SourceError(
+                f"run {run_id!r} is not attached to campaign {campaign_id!r}"
+            )
+        return Path(row["out_dir"])
+
+    def resolve_execution_for_campaign(
+        self, campaign_id: str, run_id: str, execution_id: str
+    ) -> tuple[dict[str, Any] | None, Path | None, str | None]:
+        """Resolve an authorized campaign execution record and executions root."""
+        eid = str(execution_id or "").strip()
+        if not EXECUTION_ID_RE.fullmatch(eid):
+            return None, None, f"invalid execution_id format {execution_id!r}"
+        try:
+            out_dir = self._assert_campaign_run(campaign_id, run_id)
+        except SourceError as exc:
+            return None, None, str(exc)
+        exec_root = (out_dir / "executions").resolve()
+        row = self._conn.execute(
+            """
+            SELECT * FROM execution_records
+            WHERE run_id = ? AND execution_id = ?
+            """,
+            (run_id, eid),
+        ).fetchone()
+        if row is not None:
+            try:
+                sandbox_env = json.loads(row["sandbox_env_json"] or "{}")
+            except json.JSONDecodeError:
+                sandbox_env = {}
+            record = {
+                "run_id": row["run_id"],
+                "execution_id": row["execution_id"],
+                "tool_call_id": row["tool_call_id"] or "",
+                "command": row["command"],
+                "workdir": row["workdir"] or "/work",
+                "status": row["status"],
+                "exit_code": row["exit_code"],
+                "timed_out": bool(row["timed_out"]),
+                "infra_error": row["infra_error"],
+                "started_at": row["started_at"] or "",
+                "duration_ms": int(row["duration_ms"] or 0),
+                "sandbox_env": sandbox_env,
+                "snapshot_sha256": row["snapshot_sha256"],
+                "total_bytes": int(row["total_bytes"] or 0),
+                "retained_bytes": int(row["retained_bytes"] or 0),
+                "omitted_bytes": int(row["omitted_bytes"] or 0),
+                "capture_truncated": bool(row["capture_truncated"]),
+                "preview_truncated": bool(row["preview_truncated"]),
+                "segment_count": int(row["segment_count"] or 0),
+                "output_preview": row["output_preview"] or "",
+            }
+            return record, exec_root, None
+        # Fallback to authorized run-local executions/index.jsonl if present.
+        local = load_execution_index(out_dir)
+        rec = local.get(eid)
+        if rec is None:
+            return None, None, f"execution_id {eid!r} not found in run {run_id!r}"
+        return rec, exec_root, None
+
+    def get_execution_record(
+        self,
+        campaign_id: str,
+        run_id: str,
+        execution_id: str,
+        *,
+        segment_index: int = 0,
+        offset: int = 0,
+        max_chars: int = 12_000,
+    ) -> dict[str, Any]:
+        """Exact bounded lookup of a recorded Bash execution scoped to a campaign."""
+        record, exec_root, err = self.resolve_execution_for_campaign(
+            campaign_id, run_id, execution_id
+        )
+        if err or record is None or exec_root is None:
+            raise ExecutionError(err or f"unknown execution {(run_id, execution_id)!r}")
+        snapshot = read_execution_snapshot(exec_root, str(record.get("snapshot_sha256") or ""))
+        segments: list[str] = snapshot["segments"]
+        total_segments = len(segments)
+        seg_idx = max(0, int(segment_index))
+        off = max(0, int(offset))
+        limit = max(1, min(int(max_chars), 24_000))
+        if total_segments == 0:
+            chunk = ""
+            seg_chars = 0
+            next_offset = None
+        elif seg_idx >= total_segments:
+            raise ExecutionError(
+                f"segment_index {seg_idx} out of range (total_segments={total_segments})"
+            )
+        else:
+            seg = segments[seg_idx]
+            seg_chars = len(seg)
+            chunk = seg[off : off + limit]
+            next_offset = off + len(chunk) if off + len(chunk) < seg_chars else None
+        return {
+            "record_type": "execution",
+            "run_id": run_id,
+            "execution_id": record["execution_id"],
+            "tool_call_id": record.get("tool_call_id") or "",
+            "command": record.get("command") or "",
+            "workdir": record.get("workdir") or "/work",
+            "status": record.get("status") or "",
+            "exit_code": record.get("exit_code"),
+            "timed_out": bool(record.get("timed_out", False)),
+            "infra_error": record.get("infra_error"),
+            "started_at": record.get("started_at") or "",
+            "duration_ms": int(record.get("duration_ms") or 0),
+            "sandbox_env": dict(record.get("sandbox_env") or {}),
+            "snapshot_sha256": record.get("snapshot_sha256") or "",
+            "capture_truncated": bool(snapshot.get("capture_truncated", False)),
+            "total_bytes": int(snapshot.get("total_bytes") or 0),
+            "omitted_bytes": int(snapshot.get("omitted_bytes") or 0),
+            "segment_index": seg_idx,
+            "total_segments": total_segments,
+            "segment_chars": seg_chars,
+            "offset": off,
+            "next_offset": next_offset,
+            "output": chunk,
+        }
+
+    def get_source_record(
+        self,
+        campaign_id: str,
+        run_id: str,
+        source_id: str,
+        *,
+        offset: int = 1,
+        max_chars: int = 12_000,
+    ) -> dict[str, Any]:
+        """Exact bounded lookup of a registered source (indexed or run-local)."""
+        sid = str(source_id or "").strip()
+        if not _SOURCE_ID_RE.fullmatch(sid):
+            raise SourceError(f"invalid source_id format {source_id!r}")
+        out_dir = self._assert_campaign_run(campaign_id, run_id)
+        try:
+            snap = self.get_snapshot(campaign_id, run_id, sid)
+            text = str(snap["text"])
+            meta = {
+                "kind": snap["kind"],
+                "url": snap["url"],
+                "captured_at": snap["captured_at"],
+                "content_sha256": snap["content_sha256"],
+                "title": self._title_from_run_index(out_dir, sid, fallback=snap["url"]),
+            }
+        except SourceError:
+            # Fallback: authorized run-local sources/index.jsonl (e.g. workspace: file).
+            index_path = out_dir / "sources" / "index.jsonl"
+            if not index_path.is_file():
+                raise SourceError(
+                    f"source_id {sid!r} not found in run {run_id!r}"
+                ) from None
+            found: dict[str, Any] | None = None
+            for line in index_path.read_text(encoding="utf-8").splitlines():
+                if not line.strip():
+                    continue
+                rec = json.loads(line)
+                if str(rec.get("source_id") or "") == sid:
+                    found = rec
+                    break
+            if found is None:
+                raise SourceError(
+                    f"source_id {sid!r} not found in run {run_id!r}"
+                ) from None
+            sha = str(found.get("sha256") or "")
+            text = read_source(out_dir / "sources", sha)
+            meta = {
+                "kind": str(found.get("kind") or "web_fetch"),
+                "url": str(found.get("url") or ""),
+                "captured_at": str(found.get("fetched_at") or ""),
+                "content_sha256": sha,
+                "title": str(found.get("title") or found.get("url") or sid),
+            }
+
+        lines = text.splitlines()
+        start_idx = max(0, int(offset) - 1)
+        limit = max(1, min(int(max_chars), 24_000))
+        chosen: list[str] = []
+        size = 0
+        idx = start_idx
+        while idx < len(lines):
+            line = lines[idx]
+            if chosen and size + len(line) + 1 > limit:
+                break
+            chosen.append(line)
+            size += len(line) + 1
+            idx += 1
+        next_offset = idx + 1 if idx < len(lines) else None
+        return {
+            "record_type": "source",
+            "run_id": run_id,
+            "source_id": sid,
+            **meta,
+            "start_line": start_idx + 1 if chosen else 0,
+            "end_line": idx if chosen else 0,
+            "total_lines": len(lines),
+            "next_offset": next_offset,
+            "content": "\n".join(chosen),
+        }
+
+    def get_research_record(
+        self,
+        campaign_id: str,
+        run_id: str,
+        record_type: str,
+        record_id: str,
+        *,
+        segment_index: int = 0,
+        offset: int | None = None,
+        max_chars: int = 12_000,
+    ) -> dict[str, Any]:
+        """Campaign-scoped exact record lookup for 'source' or 'execution'."""
+        kind = str(record_type or "").strip().lower()
+        if kind == "source":
+            return self.get_source_record(
+                campaign_id,
+                run_id,
+                record_id,
+                offset=1 if offset is None else int(offset),
+                max_chars=max_chars,
+            )
+        if kind == "execution":
+            return self.get_execution_record(
+                campaign_id,
+                run_id,
+                record_id,
+                segment_index=segment_index,
+                offset=0 if offset is None else int(offset),
+                max_chars=max_chars,
+            )
+        if kind == "artifact":
+            raise SourceError("record_type='artifact' is not available prior to V5D")
+        raise SourceError(
+            f"unknown record_type {record_type!r}; expected 'source' or 'execution'"
+        )
+
+    def list_research_records(
+        self,
+        campaign_id: str,
+        *,
+        run_id: str | None = None,
+        record_type: str | None = None,
+        limit: int = 25,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Bounded paginated discovery of authorized source and execution IDs."""
+        want_type = str(record_type).strip().lower() if record_type else None
+        if want_type not in {None, "source", "execution"}:
+            raise SourceError(
+                f"unknown record_type {record_type!r}; expected 'source' or 'execution'"
+            )
+        runs_rows = self._conn.execute(
+            """
+            SELECT cr.run_id AS run_id, r.out_dir AS out_dir, r.outcome AS outcome
+            FROM campaign_runs cr
+            JOIN runs r ON r.run_id = cr.run_id
+            WHERE cr.campaign_id = ?
+            ORDER BY cr.attached_at, cr.run_id
+            """,
+            (campaign_id,),
+        ).fetchall()
+        if run_id:
+            runs_rows = [r for r in runs_rows if r["run_id"] == run_id]
+
+        entries: list[dict[str, Any]] = []
+        for rrow in runs_rows:
+            rid = str(rrow["run_id"])
+            out_dir = Path(rrow["out_dir"])
+            if want_type in {None, "source"}:
+                seen_sids: set[str] = set()
+                index_path = out_dir / "sources" / "index.jsonl"
+                if index_path.is_file():
+                    try:
+                        for line in index_path.read_text(encoding="utf-8").splitlines():
+                            if not line.strip():
+                                continue
+                            rec = json.loads(line)
+                            sid = str(rec.get("source_id") or "")
+                            if not sid or sid in seen_sids:
+                                continue
+                            seen_sids.add(sid)
+                            entries.append(
+                                {
+                                    "run_id": rid,
+                                    "record_type": "source",
+                                    "record_id": sid,
+                                    "kind": str(rec.get("kind") or "web_fetch"),
+                                    "url": str(rec.get("url") or ""),
+                                    "preview": str(rec.get("title") or rec.get("url") or sid)[:160],
+                                }
+                            )
+                    except (OSError, json.JSONDecodeError):
+                        pass
+            if want_type in {None, "execution"}:
+                exec_rows = self._conn.execute(
+                    """
+                    SELECT execution_id, status, exit_code, command, output_preview,
+                           capture_truncated
+                    FROM execution_records
+                    WHERE run_id = ?
+                    ORDER BY execution_id
+                    """,
+                    (rid,),
+                ).fetchall()
+                for erow in exec_rows:
+                    cmd = " ".join(str(erow["command"] or "").split())
+                    entries.append(
+                        {
+                            "run_id": rid,
+                            "record_type": "execution",
+                            "record_id": str(erow["execution_id"]),
+                            "status": str(erow["status"]),
+                            "exit_code": erow["exit_code"],
+                            "capture_truncated": bool(erow["capture_truncated"]),
+                            "command_preview": cmd[:160],
+                            "output_preview": str(erow["output_preview"] or "")[:160],
+                        }
+                    )
+
+        total = len(entries)
+        off = max(0, int(offset))
+        lim = max(1, min(int(limit), 50))
+        page = entries[off : off + lim]
+        next_offset = off + len(page) if off + len(page) < total else None
+        return {
+            "records": page,
+            "total": total,
+            "offset": off,
+            "limit": lim,
+            "next_offset": next_offset,
+        }
+
+    def describe_campaign_environments(
+        self, campaign_id: str, run_ids: set[str] | None = None
+    ) -> dict[str, Any]:
+        """Summarize observed per-run research sandbox environments for trusted metadata."""
+        rows = self._conn.execute(
+            """
+            SELECT cr.run_id AS run_id, r.out_dir AS out_dir
+            FROM campaign_runs cr
+            JOIN runs r ON r.run_id = cr.run_id
+            WHERE cr.campaign_id = ?
+            ORDER BY cr.attached_at, cr.run_id
+            """,
+            (campaign_id,),
+        ).fetchall()
+        per_run: dict[str, dict[str, Any]] = {}
+        images: set[str] = set()
+        for row in rows:
+            rid = str(row["run_id"])
+            if run_ids is not None and rid not in run_ids:
+                continue
+            meta = load_run_manifest(Path(row["out_dir"])) or {}
+            senv = meta.get("sandbox_env")
+            if isinstance(senv, dict) and senv:
+                per_run[rid] = senv
+                img = str(senv.get("image") or "")
+                if img:
+                    images.add(img)
+        return {
+            "runs": per_run,
+            "distinct_images": sorted(images),
+            "heterogeneous_environments": len(images) > 1,
+        }
 
 
 def numbered_passage(text: str, start_line: int = 1) -> str:

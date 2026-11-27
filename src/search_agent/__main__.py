@@ -12,6 +12,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from .agent import research, verify
+from .finish import verify_campaign_output
 from .sandbox import DEFAULT_IMAGE, Sandbox
 
 
@@ -58,12 +59,31 @@ def main() -> None:
         default=None,
         help="campaign search_evidence mode (default: env SEARCH_AGENT_EVIDENCE_RETRIEVAL or hybrid)",
     )
-    check = commands.add_parser("verify", help="re-check a saved result against its sources")
+    run.add_argument(
+        "--contract-version",
+        choices=["v4", "v5a", "v5"],
+        default="v4",
+        help="researcher contract version (default: v4)",
+    )
+    check = commands.add_parser(
+        "verify", help="re-check a saved run directory or campaign output JSON"
+    )
     check.add_argument("out", type=Path)
+    check.add_argument(
+        "--campaigns-dir",
+        type=Path,
+        default=None,
+        help="campaign catalog directory when verifying a supervisor campaign output JSON",
+    )
     args = parser.parse_args()
 
     if args.command == "verify":
-        errors = verify(args.out)
+        if args.out.is_file():
+            if args.campaigns_dir is None:
+                parser.error("--campaigns-dir is required when verifying a campaign output JSON")
+            errors = verify_campaign_output(args.out, args.campaigns_dir)
+        else:
+            errors = verify(args.out)
         print("\n".join(errors) or "ok")
         sys.exit(1 if errors else 0)
     if not args.model:
@@ -88,6 +108,7 @@ def main() -> None:
             campaign_id=args.campaign,
             campaigns_dir=args.campaigns_dir,
             evidence_retrieval=args.evidence_retrieval,
+            contract_version=args.contract_version,
         )
     print(json.dumps(result, ensure_ascii=False, indent=2))
 

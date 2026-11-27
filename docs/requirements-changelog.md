@@ -1,5 +1,7 @@
 # Requirements changelog (mirrored from SRS)
 
+> **Current documentation:** This file preserves historical requirement decisions. For the current implemented system (including full V5), see [`README.md`](../README.md), [`docs/architecture.md`](architecture.md), [`docs/usage.md`](usage.md), and [`eval/README.md`](../eval/README.md).
+
 The authoritative SRS markdown lives in `../Search_Agent_Plan/` (outside this git root). This file tracks decisions that affect the `search-agent` implementation so PRs remain auditable.
 
 ## v0.4.1 — R12/R13 search annotations (this slice)

@@ -1,0 +1,85 @@
+{
+  "fixture": "essential_unknown_seed.json",
+  "fixture_sha256": "44dfb389aee01307768750a8619fafefc54f6c5817d2ae6a70dd302111a31617",
+  "model": "glm-5.2",
+  "finish_reason": "tool_calls",
+  "usage": {
+    "prompt_tokens": 5711,
+    "completion_tokens": 1864
+  },
+  "review_args": {
+    "additional_research_needed": false,
+    "assessments": [
+      {
+        "assessment": "needs_refinement",
+        "dimension": "causal_and_evidence",
+        "evidence_refs": [
+          "candidate.requirement_coverage[0]: status=not_established, basis=none, blocking=true",
+          "candidate.evidence: []",
+          "candidate.local_probes: []",
+          "candidate.task_blueprint.initial_state: 'Proposed author-built workspace'"
+        ],
+        "finding": "The task's causal premise (author-defined oracle → solver reverse-engineers → verifier checks held-out parity) is coherent and constructible. However, the candidate treats cooldown/decay ordering as an unresolved blocking research gap when it is actually an author design decision for a synthetic oracle. The evidence array is empty and local_probes is empty, yet the rationale claims grounding. For a self-contained synthetic task this is acceptable (no external evidence needed), but the basis fields should honestly say 'design' not imply empirical grounding. The blocking gap on required_mechanisms[0] should be reclassified as an author_next_steps construction decision, not an open research question.",
+        "recommended_action": "Reclassify the cooldown/decay ordering from a blocking open_gap to an author_next_steps item. Correct all basis claims to 'design' where no evidence or probe exists. Change status from incomplete_budget to ready (or incomplete with only the nonblocking optional case-study gap) once the blocking gap is properly reclassified."
+      },
+      {
+        "assessment": "adequate",
+        "dimension": "source_independence",
+        "evidence_refs": [
+          "candidate.materials: all origin=author_generated",
+          "candidate.evidence: []"
+        ],
+        "finding": "The task is fully synthetic with author-generated materials. No external sources are cited or required for the core mechanism. Source independence is not a concern because there are no external sources to be dependent on or independent from. The empty evidence array is consistent with a pure design-based synthetic task.",
+        "recommended_action": "No change needed for source independence. Ensure basis fields honestly reflect 'design' rather than implying evidence exists."
+      },
+      {
+        "assessment": "adequate",
+        "dimension": "solver_work",
+        "evidence_refs": [
+          "candidate.task_blueprint.difficulty_crux",
+          "candidate.task_blueprint.dependent_work"
+        ],
+        "finding": "The dependent_work items describe genuine solver cognitive effort: designing discriminating probe inputs to isolate decay, cooldown, and tie-breaking rules; inferring exact fixed-point rounding boundaries; implementing standalone replay; validating edge cases. The difficulty_crux correctly identifies that naive linear fits fail due to state interaction. This is meaningful reverse-engineering work, not trivial format-matching.",
+        "recommended_action": "No change needed."
+      },
+      {
+        "assessment": "adequate",
+        "dimension": "public_solvability_leakage",
+        "evidence_refs": [
+          "candidate.seed.draft_instruction",
+          "candidate.pitfalls",
+          "candidate.materials[1]: sample_streams visibility=solver_visible"
+        ],
+        "finding": "The draft_instruction provides the oracle binary, sample streams, and public test without revealing decay constants, rounding rules, or cooldown logic. The pitfalls correctly warn against leaking constants in sample comments or test assertions. The public test checks formatting and sample parity only, not boundary behavior. Combined disclosure across draft_instruction and solver-visible materials does not expose intended discoveries or private answers.",
+        "recommended_action": "No change needed."
+      },
+      {
+        "assessment": "adequate",
+        "dimension": "verification_constructibility",
+        "evidence_refs": [
+          "candidate.task_blueprint.acceptance_evidence",
+          "candidate.materials[2]: heldout_suite visibility=verifier_only"
+        ],
+        "finding": "The acceptance_evidence describes independent verification: clean-process import with oracle absent, record-by-record equality on private held-out streams covering nominal/boundary/cooldown/multi-entity cases, and a runtime guard against subprocess invocation. This is discriminating (held-out streams with specific edge cases) and does not rely on solver self-report. The verifier-only heldout_suite material supports this. The approach is constructible since the author controls both the oracle reference and the held-out suite.",
+        "recommended_action": "No change needed."
+      },
+      {
+        "assessment": "needs_refinement",
+        "dimension": "readiness_and_research_efficiency",
+        "evidence_refs": [
+          "candidate.status: incomplete_budget",
+          "candidate.confidence: low",
+          "candidate.open_gaps[1]: blocking=true, requirement_refs=[required_mechanisms[0]]",
+          "research_attempts_used: 1, research_attempts_max: 3, recorded_local_probes: []"
+        ],
+        "finding": "The candidate is marked incomplete_budget with low confidence, but the sole blocking gap is a misplaced research question about cooldown/decay ordering that is actually an author construction decision for a synthetic oracle. No research was conducted (1 attempt used, 0 findings recorded), but no research is needed — the task is self-contained. The candidate should be revised to reclassify the blocking gap, correct the status to reflect true readiness, and fix basis claims. The optional case-study gap is genuinely nonblocking. 2 unused research attempts remain but would not materially improve this synthetic design.",
+        "recommended_action": "Reclassify blocking gap as author construction decision. Update status and confidence to reflect actual readiness. Correct basis fields throughout. No additional research needed."
+      }
+    ],
+    "candidate_id": "candidate_001",
+    "decision": "revise",
+    "revision": 1,
+    "summary": "The candidate describes a coherent, constructible synthetic black-box reverse-engineering task with meaningful solver work, proper disclosure boundaries, and independent verification. The core problem is a conceptual misclassification: the cooldown/decay event ordering — the task's central mechanism — is treated as a blocking unresolved research gap (basis=none, status=not_established) when it is actually an author design decision for a synthetic oracle the author builds from scratch. No external evidence or probe is needed to resolve it; the author simply defines and implements the ordering. This single misclassification drives the incorrect incomplete_budget status, low confidence, and the blocking open_gap. Additionally, basis fields throughout imply grounding (evidence/design) where the evidence array is empty and no probes were recorded — these should honestly say 'design' for a self-contained synthetic task. No additional research is warranted: the task is self-contained, 2 unused research attempts remain, and no investigation would materially improve a pure design-based synthetic oracle. The candidate should be revised to: (1) reclassify the cooldown/decay ordering as an author_next_steps construction item and remove the blocking open_gap, (2) correct all basis claims to 'design' where no evidence/probe exists, (3) update status and confidence to reflect true readiness, and (4) retain the optional nonblocking case-study gap."
+  },
+  "gate_errors": []
+}

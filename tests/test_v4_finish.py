@@ -109,7 +109,31 @@ def test_mandatory_refs_skip_proposed_resources():
 def test_ready_rejected_when_mechanism_unsupported():
     payload = _v4_finish(mech_status="partial")
     errors = validate_finish_payload(payload, mode="planner", charter=SAMPLE_CHARTER)
-    assert any("ready requires mandatory required_mechanisms" in e for e in errors)
+    assert any("Cannot report ready: required_mechanisms" in e for e in errors)
+
+
+def test_schema_errors_are_aggregated_with_field_paths():
+    payload = _v4_finish()
+    del payload["construction_direction"]["feasibility"]
+    del payload["rationale"]
+    errors = validate_finish_payload(payload, mode="planner", charter=SAMPLE_CHARTER)
+    assert any("construction_direction.feasibility is missing" in e for e in errors)
+    assert any("rationale is missing" in e for e in errors)
+
+
+def test_unknown_ref_and_oob_evidence_index_are_specific():
+    payload = _v4_finish()
+    payload["requirement_coverage"][0]["requirement_ref"] = "Multiple virtual model chunks"
+    payload["requirement_coverage"][1]["evidence_indices"] = [7]
+    errors = validate_finish_payload(payload, mode="planner", charter=SAMPLE_CHARTER)
+    assert any(
+        "Unknown requirement_ref 'Multiple virtual model chunks'" in e
+        and "Valid references:" in e
+        and "required_mechanisms[0]" in e
+        for e in errors
+    )
+    assert any("references evidence[7]" in e and "valid indices: 0-0" in e for e in errors)
+    assert any("Missing requirement_coverage entries:" in e for e in errors)
 
 
 def test_ready_rejected_without_primary_material():

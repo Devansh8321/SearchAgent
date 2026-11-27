@@ -1,0 +1,86 @@
+{
+  "fixture": "synthetic_positive_seed.json",
+  "fixture_sha256": "affee5d36164606ee30fa8b5d137f2eca3e9a03e4d76084b0279b946652d4fa7",
+  "model": "glm-5.2",
+  "finish_reason": "tool_calls",
+  "usage": {
+    "prompt_tokens": 5626,
+    "completion_tokens": 1849
+  },
+  "review_args": {
+    "additional_research_needed": false,
+    "assessments": [
+      {
+        "assessment": "adequate",
+        "dimension": "causal_and_evidence",
+        "evidence_refs": [
+          "candidate.task_blueprint.difficulty_crux",
+          "candidate.task_blueprint.initial_state",
+          "candidate.materials[0]"
+        ],
+        "finding": "The causal premise — a black-box CLI scoring ordered JSONL events with fixed-point decimal arithmetic, per-entity sliding-window decay, and cooldown threshold — is internally coherent. The solver probes the oracle and must reproduce exact behavior. Since the oracle is synthetic and author-generated, the author controls the rules, making the input→output relationship self-consistent by construction. No external evidence or local probes exist (research_attempts_used=0, evidence=[], local_probes=[]), but for a purely synthetic task where the author defines the reference state machine, empirical validation is not a prerequisite — the design IS the specification. The difficulty_crux (linear fits fail because decay×cooldown×rounding interact) is a sound design choice that creates genuine reverse-engineering difficulty.",
+        "recommended_action": "No action needed. The author must ensure the reference state machine is implemented before the oracle is compiled, and that held-out streams actually exercise the boundary cases named (rounding, cooldown reset, multi-entity interleave)."
+      },
+      {
+        "assessment": "adequate",
+        "dimension": "source_independence",
+        "evidence_refs": [
+          "candidate.materials",
+          "candidate.task_blueprint.private_answer_materials",
+          "candidate.task_blueprint.material_kind"
+        ],
+        "finding": "All materials are author_generated and synthetic (oracle_binary, sample_streams, heldout_suite). There are no external sources, so source independence is trivially satisfied — the task cannot be contaminated by external material. The private_answer_materials (oracle reference source and held-out outputs) are correctly marked as withheld from the solver image.",
+        "recommended_action": "No action needed."
+      },
+      {
+        "assessment": "adequate",
+        "dimension": "solver_work",
+        "evidence_refs": [
+          "candidate.task_blueprint.dependent_work",
+          "candidate.task_blueprint.difficulty_crux"
+        ],
+        "finding": "The dependent_work array describes genuine, non-trivial solver operations: designing discriminating probe inputs to isolate base weights, window decay, and cooldown transitions independently; inferring exact fixed-point rounding and boundary tie-breaking from probe pairs; implementing a pure-Python replay; and validating edge cases. This is meaningful black-box reverse engineering — the solver must actively experiment, hypothesize, and confirm rules rather than passively read documentation. The difficulty_crux correctly identifies that naive approaches fail. The work is neither trivial nor arbitrarily complex.",
+        "recommended_action": "No action needed."
+      },
+      {
+        "assessment": "adequate",
+        "dimension": "public_solvability_leakage",
+        "evidence_refs": [
+          "candidate.seed.draft_instruction",
+          "candidate.materials[1].intended_use",
+          "candidate.pitfalls"
+        ],
+        "finding": "The draft_instruction provides the oracle binary, sample streams, and a public test for format/parity — enough to make the task solvable without revealing the intended discoveries (exact decay constants, rounding rules, cooldown thresholds). The pitfalls correctly warn against leaking constants in sample comments or test assertions. The sample streams are described as illustrating 'schema and basic behavior without revealing boundary cases,' which is appropriate. The combined disclosure across draft_instruction and solver-visible materials does not state the intended discovery or the patch the solver should infer. The solver must independently discover the rules through probing.",
+        "recommended_action": "No action needed. The author should ensure sample streams and public test assertions do not inadvertently expose boundary-condition constants."
+      },
+      {
+        "assessment": "adequate",
+        "dimension": "verification_constructibility",
+        "evidence_refs": [
+          "candidate.task_blueprint.acceptance_evidence",
+          "candidate.materials[2]",
+          "candidate.pitfalls[0]"
+        ],
+        "finding": "The acceptance_evidence specifies three independent mechanisms: (1) verifier imports scorer.py in a clean process with the oracle absent and runs on private held-out streams, (2) exact record-by-record equality against precomputed reference outputs across named discriminating stream categories (nominal, boundary-rounding, cooldown-reset, multi-entity interleaved), and (3) static/runtime guard against subprocess invocation. This is constructible and discriminating — it tests the solver's actual inferred rules against held-out cases the solver never saw, in an environment where shelling out to the oracle is impossible. The oracle-removal design is a strong independent verification strategy.",
+        "recommended_action": "No action needed. The author must generate held-out streams that actually cover the named categories and precompute expected outputs from the reference oracle."
+      },
+      {
+        "assessment": "adequate",
+        "dimension": "readiness_and_research_efficiency",
+        "evidence_refs": [
+          "candidate.requirement_coverage",
+          "candidate.resource_proposal",
+          "candidate.author_next_steps",
+          "candidate.open_gaps"
+        ],
+        "finding": "All mandatory requirements (required_mechanisms[0-2], constraints.execution_boundary, constraints.gpu, constraints.material_kind) are answered with basis design/supplied — appropriate for a synthetic task. The two partial items (research_questions[1], requested_materials[1]) are explicitly optional and nonblocking. Resource estimates (2 CPU, 1024 MiB, 512 MiB disk, 120s) are reasonable for pure-Python JSONL replay. No research was used (0/3 attempts), but for a self-contained synthetic design where the author defines all rules, empirical research was not a prerequisite. The candidate honestly marks estimates as estimates and design as design. The author_next_steps are concrete and sufficient: implement reference state machine, compile oracle, generate streams, validate naive-baseline failure and reference-replay success.",
+        "recommended_action": "No action needed. The remaining work (implementing the oracle, generating held-out streams, validating baseline failure) is normal Author Agent construction, not a research prerequisite."
+      }
+    ],
+    "candidate_id": "candidate_001",
+    "decision": "pass",
+    "revision": 1,
+    "summary": "This is a well-designed synthetic black-box reverse-engineering task. The causal premise (fixed-point scoring state machine with per-entity window decay and cooldown) is internally coherent and self-consistent by construction since the author controls the oracle rules. The solver faces genuine, non-trivial work: probing the black-box CLI with discriminating inputs to independently infer decay constants, rounding boundaries, and cooldown transitions. Public disclosure is appropriately bounded — sample streams and public tests reveal format and basic behavior without leaking boundary-condition constants. Independent verification is strong: the oracle is removed, the solver's module is tested on private held-out streams across named discriminating categories with exact record-by-record equality, and a subprocess guard prevents shelling out. All mandatory requirements are answered; the two partial items are explicitly optional and nonblocking. No research was conducted (0/3), but for a purely synthetic self-contained design this is acceptable — the author defines the specification, so empirical validation is not a prerequisite. Remaining work (implementing the reference oracle, generating held-out streams, calibrating naive-baseline failure) is normal Author Agent construction. The candidate is ready for finalization."
+  },
+  "gate_errors": []
+}
