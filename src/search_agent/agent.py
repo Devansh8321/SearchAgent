@@ -252,8 +252,11 @@ campaign context lists primary materials chosen by earlier campaigns for this ex
 brief: prefer complementary investigations where the brief permits, and verify every
 source you use yourself; history is not evidence. Earlier directions, observations and
 rejection reasons are historical leads: a prior reason is never your own finding unless
-you verify it. Judge an alternative by its substantive applicability, limitations and
-construction contribution, not by being a new URL. Consult historical sources via
+you verify it. Investigate whether a candidate applies to this brief, not whether its URL
+is new: judge an alternative by its substantive applicability, limitations and construction
+contribution, and state what you could establish about how it would change the proposed
+construction. A mirror, fork or restatement of a prior case is not a new case. Consult
+historical sources via
 search_evidence when prior material may help; search fresh sources or use
 web_fetch refresh=true when current external state matters. Summaries and
 library titles are navigation context, not citable evidence.
@@ -297,6 +300,14 @@ rejection or limitation. Omit reason otherwise; never invent one. Do not mark a
 direction rejected merely because you did not use it. source_ids and
 execution_ids in a direction must be ones registered in this run. Directions
 are navigation metadata: they are not evidence and do not select materials.
+When several candidates were examined and their outcomes differ, give each
+candidate its own direction entry naming that candidate and its own disposition,
+with the source_ids that identify it. If candidates were mixed together and you
+cannot separate them reliably, keep them in one entry and say so rather than
+splitting by guesswork. Use a reason to distinguish a permanent constraint (for
+example a policy denial or technical incompatibility you observed) from a
+temporary investigation failure (for example a timeout or exhausted budget);
+do not assert permanence where you did not establish it.
 """
 
 SANDBOX_SYSTEM_V5 = """

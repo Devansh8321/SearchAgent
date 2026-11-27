@@ -151,6 +151,46 @@ def _check_index_bounds(
                 )
 
 
+def _check_primary_designation(
+    mat: dict[str, Any],
+    *,
+    index: int,
+    role: str,
+    evidence: list[Any],
+    errors: list[str],
+) -> None:
+    """Optional ``primary_evidence_indices``: the subset of supporting evidence that identifies
+    the material's own case or implementation (V5.1 memory refinement, section 5.2).
+
+    Absent or empty means identity is unresolved for comparison. It never makes all supporting
+    evidence primary. Probe-only primary material needs no designation.
+    """
+    mid = str(mat.get("material_id") or "")
+    designation = mat.get("primary_evidence_indices")
+    if not designation:
+        return
+    owner = f"materials[{index}] ({mid})"
+    if role != "primary":
+        errors.append(
+            f"{owner} declares primary_evidence_indices but research_role={role or 'unset'!r}. "
+            "The primary designation applies only to research_role='primary'."
+        )
+    _check_index_bounds(
+        designation,
+        array_len=len(evidence),
+        owner=owner,
+        target_name="evidence",
+        errors=errors,
+    )
+    supporting = set(mat.get("evidence_indices") or [])
+    outside = [idx for idx in designation if idx not in supporting]
+    if outside:
+        errors.append(
+            f"{owner} primary_evidence_indices {outside} are not listed in its evidence_indices. "
+            "The primary designation must be a subset of the material's supporting evidence."
+        )
+
+
 _MIB = 1024 * 1024
 
 
@@ -367,6 +407,7 @@ def _validate_v5_finish_semantics(
             target_name="local_probes",
             errors=errors,
         )
+        _check_primary_designation(mat, index=i, role=role, evidence=evidence, errors=errors)
 
     _check_index_bounds(
         resource_proposal.get("evidence_indices") or [],

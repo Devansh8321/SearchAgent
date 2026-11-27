@@ -59,8 +59,16 @@ The one-shot `search-agent run` command was retired in V5.1; `campaign` takes th
   user names; `SEARCH_AGENT_MODEL` supplies a default.
 - Add `--sandbox` only when the task needs code: cloning a repository, checking
   out a commit, building, running, reproducing.
-- Add one `--block` per source that must not be used. When the work concerns a
-  benchmark, block its repositories and organisation names.
+- Repeated campaigns of the same planner brief should pass the same
+  `--campaigns-dir` (the smoke wrapper shares one by default). Earlier verified
+  selections then appear in the kickoff as navigation context. History is not
+  evidence: each campaign re-establishes its own claims and never cites earlier IDs.
+  The `diversity=` line is evaluation metadata; it never gates readiness, and
+  deterministic code never reports `distinct`.
+- The `campaign` command has no `--block` flag. Source policy is applied by the
+  host to each research run. Historical leads are not yet filtered by a
+  campaign-level blocked list in production. See the source-policy boundary in
+  `docs/usage.md`.
 
 Exit code 0 prints the result as JSON. A non-zero exit with
 `ResearchError: no accepted submission` means the run found nothing it could

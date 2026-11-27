@@ -1382,7 +1382,11 @@ class CampaignCatalog:
     def list_campaign_outcomes(
         self, brief_sha256: str, *, exclude_campaign_id: str | None = None
     ) -> list[dict[str, Any]]:
-        """Recorded campaign summaries for exactly this brief hash, oldest first."""
+        """Recorded campaign summaries for exactly this brief hash, oldest first.
+
+        Malformed JSON in a row yields ``None`` for that field instead of raising, so one bad
+        row cannot hide the valid rows. History readers decide what to reject and why.
+        """
         rows = self._conn.execute(
             """
             SELECT campaign_id, brief_sha256, output_path, output_sha256, recorded_at,
@@ -1393,6 +1397,13 @@ class CampaignCatalog:
             """,
             (brief_sha256, exclude_campaign_id or ""),
         ).fetchall()
+
+        def _parse(text: Any) -> Any:
+            try:
+                return json.loads(text)
+            except (TypeError, ValueError):
+                return None
+
         return [
             {
                 "campaign_id": str(row["campaign_id"]),
@@ -1401,8 +1412,8 @@ class CampaignCatalog:
                 "output_sha256": str(row["output_sha256"]),
                 "recorded_at": str(row["recorded_at"]),
                 "status": str(row["status"]),
-                "materials": json.loads(row["materials_json"]),
-                "summary": json.loads(row["summary_json"]),
+                "materials": _parse(row["materials_json"]),
+                "summary": _parse(row["summary_json"]),
                 "summary_sha256": str(row["summary_sha256"]),
                 "summary_json": str(row["summary_json"]),
             }

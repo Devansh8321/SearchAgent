@@ -316,11 +316,13 @@ def test_single_sufficient_run_reaches_approval(tmp_path, vpp_campaign):
         "max_supervisor_turns": 6,
         "review_tail_turns": 4,
     }
-    assert finished["same_brief_history"] == {
-        "brief_sha256": canonical_brief_sha256(SAMPLE_CHARTER),
-        "prior_campaign_ids": [],
-        "rejected": [],
-    }
+    history = finished["same_brief_history"]
+    assert history["brief_sha256"] == canonical_brief_sha256(SAMPLE_CHARTER)
+    assert history["prior_campaign_ids"] == []
+    assert history["rejected"] == []
+    # Exposure accounting: nothing was shown because there was no prior campaign.
+    assert history["comparison_campaign_count"] == 0
+    assert history["prompt_contributing_campaign_ids"] == []
     saved = tmp_path / "single.json"
     saved.write_text(json.dumps(out, indent=2))
     assert verify_campaign_output(saved, vpp_campaign.campaigns_dir) == []

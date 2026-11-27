@@ -97,7 +97,7 @@ The CLI exposes two commands. `campaign` runs one supervised campaign from the e
   --sandbox --sandbox-image python:3.12-bookworm
 ```
 
-The campaign result is written to `OUT/<campaign-id>.json`. Equivalent runs can use the smoke wrapper `scripts/smoke_v5_supervisor.py`, which passes the same budget defaults.
+The campaign result is written to `OUT/<campaign-id>.json`. Equivalent runs can use the smoke wrapper `scripts/smoke_v5_supervisor.py`, which passes the same budget defaults and one shared catalog, `<--out>/campaigns`, to every campaign it starts (override with `--campaigns-dir`). This wrapper makes live provider calls; it is not part of the offline test suite.
 
 | Flag | Default | Description |
 | --- | --- | --- |
@@ -120,16 +120,33 @@ The effective budgets are stored under `run_config` in the campaign JSON.
 
 ## 4. Same-Brief History and Target Image
 
-**Same-brief history.** Repeated campaigns of one exact brief (same canonical brief SHA-256) can share a `--campaigns-dir`. Every campaign that writes an output leaves a compact summary in the catalog, labelled by status:
+**Shared catalog.** Repeated campaigns of one exact brief (same canonical brief SHA-256) must share one `--campaigns-dir` to see each other's history. The production CLI default is `OUT/campaigns`, which is per output directory, so pass the same explicit path for every campaign in a series. The smoke wrapper `scripts/smoke_v5_supervisor.py` already uses one shared default, `<--out>/campaigns`, for all campaigns under its `--out`; `--campaigns-dir` overrides it. Campaigns for other briefs are never imported.
 
-- `ready`: validated, finalized as `ready`, and offline-verified. Its selected primary materials (`research_role: primary`) and their contributions (intended use, linked artifacts) are recorded with canonical source identities. Only these establish prior selections.
-- `incomplete` or `failed`: kept as nonready leads. Their researcher directions and observations may guide exploration, but they establish no selection.
+**What is recorded.** Every campaign that writes an output leaves a summary in the catalog, labelled by status:
 
-Each summary keeps researcher directions with the disposition the earlier researcher recorded. A reason is shown only when one was recorded. Each direction is also marked against the accepted seed (`primary`, `non_primary_in_seed`, `not_in_final_seed`, `unknown`, or `no_accepted_seed`). Absence from the seed is never read as a rejection. Historical entries carry no run, source, or execution IDs.
+- `ready`: validated, finalized as `ready`, and offline-verified. Only these establish prior selections.
+- `incomplete` or `failed`: kept as nonready leads. They guide exploration but establish no selection.
 
-Each recorded campaign also gets a Section 13.4 diversity label (`distinct`, `reused`, `ambiguous`, `insufficient_alternatives_established`, or `not_evaluated`). It is evaluation metadata only and never gates readiness. The label is printed on the campaign's final line as `diversity=`.
+A summary stores, for each campaign: the researcher investigations with their context, the complete source-identity membership of each primary material, background references kept separate from primary cases, concrete blueprint decisions, and recorded limitations. Stored text is bounded and omissions are counted, not silently dropped. Each direction carries the disposition its researcher recorded; a reason is shown only when one was recorded. Each direction is also marked against the accepted seed (`primary`, `non_primary_in_seed`, `not_in_final_seed`, `unknown`, or `no_accepted_seed`). Absence from the seed is never read as a rejection. Historical entries carry no run, source, or execution IDs.
 
-History is never evidence: each campaign re-establishes its own claims and never cites prior IDs. A recorded entry is ignored if its saved output or its stored summary has changed since recording. The first campaign runs with no history. Campaigns for other briefs are never imported.
+**Primary designation.** Only evidence designated by `primary_evidence_indices` on a `research_role: primary` material establishes that material's identity. The designation must be a subset of the material's `evidence_indices`. Supporting evidence never becomes a primary identity. A primary material with no designation, or whose designated evidence has no source identity (for example, probe-only evidence), is reported as `unresolved_identity`, not as a case.
+
+**Source identity.** Identities are canonical: lowercased scheme and host, `www.` stripped, default ports dropped, trailing slash normalized, query keys sorted, and tracking parameters (`utm_*`, `fbclid`, `gclid`, `ref_src`) removed. `ref` is kept deliberately. Two URLs with the same canonical identity are the same locator. Two different locators can still be one case (a mirror or fork), and the host cannot establish that they differ.
+
+**Diversity label (evaluation metadata only).** Each recorded campaign gets one label, printed on its final line as `diversity=`: `not_evaluated`, `ambiguous`, `reused`, or `insufficient_alternatives_established`. Deterministic code never emits `distinct`: a new locator is only a candidate, and a semantic distinction is a judgment that no deterministic check makes. The label never gates readiness.
+
+- `not_evaluated`: not a ready seed, no prior ready selection was supplied, or no primary material was designated.
+- `ambiguous`: some material has an unresolved, partial, or unseen-locator identity signal.
+- `reused`: every primary identity matches a prior selection, and a qualifying alternative was examined. A qualifying alternative is a direction with a source identity outside the prior primary identities, a disposition of `investigated` or `selected` (not `rejected`), and a recorded reason. An unseen URL alone never qualifies.
+- `insufficient_alternatives_established`: every primary identity matches a prior selection and no qualifying alternative was recorded. This is not a proof that the source space is exhausted.
+
+**Cumulative comparison and bounded prompt.** Two views are kept apart. The comparison view covers every eligible prior record, with no recent-N cutoff. The prompt view is a bounded text block. The kickoff shows detail for the most recent ready campaigns, at most 24 identities and 24 directions, and at most 8 observation lines, within a fixed text budget. Sections are added whole or omitted with a counted note, never cut mid-line. Each saved output records exposure under `result.same_brief_history`: the eligible scope (`prior_campaign_ids`), what the prompt actually showed (`prompt_detail_campaign_ids`, `prompt_contributing_campaign_ids`), omissions by section, and a hash of the exact text. A history block in a prompt proves exposure, not that the model acted on it. Historical text is navigation guidance, not evidence, and it is never an exclusion list.
+
+**Integrity.** A recorded entry is excluded, with a diagnostic in `rejected`, when its saved output has changed since recording, its stored summary digest does not match, its status disagrees with its contents, or its brief or campaign ID does not match. Other valid entries are unaffected. The first campaign runs with no history.
+
+**Migration (fresh start).** Summaries written by the earlier `campaign-summary.v1` format are rejected with a "not migrated" diagnostic. They are not backfilled. To populate history, run new campaigns into a shared catalog. Old catalogs remain readable but contribute nothing.
+
+**Source-policy boundary.** The history renderer can omit prompt-visible leads that match a `blocked` substring list, using the same matching as run-level source policy. It counts such omissions as policy omissions, separately from technical unsuitability, and states that in the prompt. The comparison view is not filtered. Production campaigns do not yet pass a campaign-level blocked list (run-level `blocked` applies to research runs only), so no historical lead is filtered in production today. This is not gateway or egress enforcement. Native shell access is not covered by this filter, and no source restriction was relaxed.
 
 **Target image.** The brief's `environment_contract.base_image` is the target reference. A research sandbox has `matches_target: true` only when `--sandbox-image` equals that reference and Docker resolves a local image ID. This is recorded per run under `research_environment.runs`, together with the image ID and the declared tools observed in the container (`observed_tools`). The target-like CPU and memory limits are not applied: the deployment caps (2 CPU, 4 GiB) stand. Without access to the target image, the research sandbox is never silently substituted and no compatibility is claimed.
 

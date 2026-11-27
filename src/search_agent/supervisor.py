@@ -37,7 +37,7 @@ from .finish import (
     verify_cross_run_probes,
     verify_cross_run_sources_with_metadata,
 )
-from .history import format_same_brief_history
+from .history import render_same_brief_history
 from .llm import chat_completions_create
 from .planner import (
     build_requirement_inventory,
@@ -186,7 +186,8 @@ The host may supply SAME-BRIEF HISTORY for this exact brief. It lists primary ma
 selected by earlier verified ready campaigns, the research directions earlier campaigns
 investigated with the dispositions their researchers recorded, meaningful observations, and
 any reasons given for rejection. Nonready earlier campaigns appear too; their leads guide
-exploration but establish nothing.
+exploration but establish nothing. The history is navigation context, not evidence or an
+alternative brief, and it may be incomplete or contain contradictory leads.
 
 Use this context to see which parts of the research landscape are already covered:
 previously selected implementations or cases, investigated directions, established
@@ -213,8 +214,12 @@ History is navigation guidance, not evidence. Prior choices are guidance, not an
 reuse necessary background documentation and unique indispensable primary sources. Re-establish
 every consequential claim through this campaign's own verified sources or probes, and never cite
 a prior campaign's IDs. Do not manufacture novelty or pursue variety at the expense of technical
-grounding. When no suitable qualifying alternative is established, preserve the well-grounded
-choice and report the specific diversity limitation without overstating source scarcity.
+grounding. Do not merely rephrase a prior query or retrieve a different mirror of a prior case;
+ask which alternative would change a permitted construction decision and what observation would
+establish that it qualifies. Absence from this bounded history does not establish that a case is
+new, and a failed search does not prove that no suitable alternative exists. When no suitable
+qualifying alternative is established, preserve the well-grounded choice and report the specific
+diversity limitation without overstating source scarcity.
 
 PROGRESSIVE RESEARCH DELEGATION
 Treat available research attempts as an opportunity to progressively deepen
@@ -343,6 +348,16 @@ call cut off at the ceiling is rejected; the last valid draft is kept, and you
 must resend one complete object as a new draft.
 """
 
+# Shown to the reviewer only when earlier same-brief campaigns exist. The block is bounded and may
+# omit older detail, so it cannot establish novelty by absence. The review is a separate
+# observation: it does not replace deterministic comparison and does not gate readiness alone.
+SUPERVISOR_REVIEW_HISTORY_NOTE = """SAME-BRIEF HISTORY CONTEXT (bounded; may be incomplete)
+Earlier campaigns for this exact brief. You may note in the overall summary whether a primary
+case looks like an earlier case under another URL (a mirror, fork or restatement), or whether
+it changes a permissible construction decision. Cite the evidence supporting any such view.
+Do not claim global novelty or duplication from absence in this context. Such an observation
+is not a reason to reject sound work, and it does not by itself decide pass or revise."""
+
 # Host-injected quality review instruction. The exact candidate JSON is appended
 # after this text in the review turn.
 SUPERVISOR_QUALITY_REVIEW = """QUALITY REVIEW - CURRENT SAVED CANDIDATE
@@ -360,6 +375,13 @@ Compare the proposed mechanism with what the recorded probes actually did,
 including counterexamples. Distinguish a supported design from a measurement.
 Check that the public task does not state an intended discovery or patch that
 the solver is expected to infer. Acknowledge what is already sound.
+
+Contribution check: inspect whether each primary material actually informs the
+proposed construction (a mechanism, fixture, failure scenario, interface or
+independent verification decision). Compare the recorded evidence and intended
+use against the elaborated blueprint, not the number of citations. Penalize
+decorative or unsupported contribution through the existing dimensions. Never
+reject otherwise sound work solely because its material was used before.
 
 If the draft can be improved by revision using existing evidence, request it. If
 a consequential unresolved technical question warrants another investigation,
@@ -714,7 +736,8 @@ def run_supervisor(
     brief_sha256 = canonical_brief_sha256(brief)
     if same_brief_history is not None and same_brief_history.get("brief_sha256") != brief_sha256:
         raise ValueError("same_brief_history was built for a different planner brief hash")
-    history_text = format_same_brief_history(same_brief_history)
+    rendered_history = render_same_brief_history(same_brief_history)
+    history_text = str(rendered_history["text"])
     requirement_inventory = build_requirement_inventory(brief, policy_overrides=policy_overrides)
     objective = mission_statement(brief)
     state = SupervisorState(
@@ -914,11 +937,25 @@ def run_supervisor(
         finished["planner_brief_sha256"] = brief_sha256
         finished["same_brief_history"] = {
             "brief_sha256": brief_sha256,
+            # Eligible comparison scope at kickoff (every eligible campaign, not a prompt subset).
             "prior_campaign_ids": [
                 str(entry.get("campaign_id"))
                 for entry in (same_brief_history or {}).get("prior_campaigns") or []
             ],
             "rejected": list((same_brief_history or {}).get("rejected") or []),
+            "comparison_campaign_count": rendered_history["comparison_campaign_count"],
+            "comparison_ready_count": rendered_history["comparison_ready_count"],
+            "comparison_snapshot_sha256": rendered_history["comparison_snapshot_sha256"],
+            "prompt_aggregate_scope": rendered_history["prompt_aggregate_scope"],
+            # Exposure: what the supervisor actually saw, separate from the comparison scope.
+            "prompt_detail_campaign_ids": rendered_history["prompt_detail_campaign_ids"],
+            "prompt_contributing_campaign_ids": rendered_history[
+                "prompt_contributing_campaign_ids"
+            ],
+            "omitted_detail_count": rendered_history["omitted_detail_count"],
+            "omitted_by_section": rendered_history["omitted_by_section"],
+            "prompt_policy_omitted_count": rendered_history["prompt_policy_omitted_count"],
+            "history_text_sha256": rendered_history["text_sha256"],
         }
         finished["run_config"] = {
             "max_research_runs": max_research_runs,
@@ -1028,7 +1065,12 @@ def run_supervisor(
             },
             ensure_ascii=False,
         )
-        return f"{SUPERVISOR_QUALITY_REVIEW}\nSAVED CANDIDATE (exact):\n{payload_json}"
+        history_block = ""
+        if rendered_history["comparison_campaign_count"]:
+            history_block = f"\n{SUPERVISOR_REVIEW_HISTORY_NOTE}\n{history_text}\n"
+        return (
+            f"{SUPERVISOR_QUALITY_REVIEW}{history_block}\nSAVED CANDIDATE (exact):\n{payload_json}"
+        )
 
     def _full_v5_outcome_note(review: dict[str, Any] | None, phase: str) -> str:
         if phase == PHASE_RESEARCH:

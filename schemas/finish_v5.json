@@ -122,6 +122,12 @@
             "type": "array",
             "items": {"type": "integer", "minimum": 0}
           },
+          "primary_evidence_indices": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {"type": "integer", "minimum": 0},
+            "description": "Optional, research_role='primary' only. The subset of evidence_indices that identifies this material's own case or implementation (its primary locator), as opposed to shared documentation or background support. Omit when unknown; identity is then reported as unresolved. Never list shared background documentation here. Must be a subset of evidence_indices."
+          },
           "probe_indices": {
             "type": "array",
             "items": {"type": "integer", "minimum": 0}

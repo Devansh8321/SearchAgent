@@ -67,7 +67,7 @@ Verify the resulting campaign output offline:
   --campaigns-dir runs/smoke-v5/campaigns
 ```
 
-Flags, budgets, same-brief history and the target-image checks are in [docs/usage.md](docs/usage.md). The generic one-shot research command (`search-agent run`) and the condensed charter were retired in V5.1.
+Repeated campaigns of the same planner brief should share one `--campaigns-dir`; earlier verified selections then appear as navigation context only, never as evidence. Flags, budgets, same-brief history and the target-image checks are in [docs/usage.md](docs/usage.md). The generic one-shot research command (`search-agent run`) and the condensed charter were retired in V5.1.
 
 ## Contract Versions
 
